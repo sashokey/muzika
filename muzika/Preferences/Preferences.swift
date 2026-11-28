@@ -225,7 +225,7 @@ enum CoverStyle: String, CaseIterable, Identifiable {
 @MainActor
 @Observable
 final class Preferences {
-    @ObservationIgnored private let defaults = UserDefaults.standard
+    @ObservationIgnored private let defaults: UserDefaults
 
     var heroAnimations: Bool {
         didSet { defaults.set(heroAnimations, forKey: "appearance.heroAnimations") }
@@ -293,8 +293,8 @@ final class Preferences {
         didSet { defaults.set(lastScan, forKey: "library.lastScan") }
     }
 
-    init() {
-        let defaults = UserDefaults.standard
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
         heroAnimations = defaults.object(forKey: "appearance.heroAnimations") as? Bool ?? true
         forceBlur = defaults.bool(forKey: "appearance.forceBlur")
         showsNowPlayingAudioSpectrum = defaults.object(forKey: "appearance.nowPlayingAudioSpectrum") as? Bool ?? true

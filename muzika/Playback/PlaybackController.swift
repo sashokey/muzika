@@ -1,20 +1,6 @@
 import Foundation
 import Observation
 
-nonisolated struct QueueEntry: Identifiable, Codable, Hashable, Sendable {
-    let id: UUID
-    let track: AudioTrack
-
-    init(id: UUID = UUID(), track: AudioTrack) {
-        self.id = id
-        self.track = track
-    }
-}
-
-nonisolated enum RepeatMode: String, CaseIterable, Codable, Sendable {
-    case off, all, one
-}
-
 @MainActor
 protocol PlaybackTransport: AnyObject {
     var volume: Double { get set }
@@ -42,7 +28,8 @@ protocol PlaybackTransport: AnyObject {
 @Observable
 final class PlaybackController {
     private(set) var current: AudioTrack?
-    private(set) var queue: [QueueEntry] = []
+    var queue: [QueueEntry] { queueState.entries }
+    private var queueState = PlaybackQueue()
     private(set) var currentEntryID: UUID?
     private(set) var position = 0.0
     private(set) var playing = false
@@ -65,7 +52,6 @@ final class PlaybackController {
     @ObservationIgnored private let mode: PCMPlayback.Mode
     @ObservationIgnored private var transport: (any PlaybackTransport)?
     @ObservationIgnored private var ticker: Task<Void, Never>?
-    @ObservationIgnored private var originalOrder: [UUID] = []
     @ObservationIgnored private var playingOccurrenceStarted = false
     @ObservationIgnored private var endedOccurrence = false
     @ObservationIgnored private var pendingListen = 0.0
@@ -86,19 +72,6 @@ final class PlaybackController {
         let preventDuplicates: Bool
         let gapless: Bool?
         let spatialAudio: Bool?
-    }
-
-    private struct SavedEntry: Codable {
-        let id: UUID
-        let trackID: String
-    }
-
-    private struct Session: Codable {
-        let entries: [SavedEntry]
-        let originalOrder: [UUID]
-        let current: UUID
-        let position: Double
-        let ended: Bool?
     }
 
     init(library: LibraryStore, defaults: UserDefaults = .standard, mode: PCMPlayback.Mode = .realtime) {
@@ -133,7 +106,7 @@ final class PlaybackController {
         set {
             guard shuffleEnabled != newValue else { return }
             shuffleEnabled = newValue
-            reorderUpcoming()
+            queueState.reorderUpcoming(after: currentEntryID, shuffled: newValue)
             saveSettings()
             queueChanged()
         }
@@ -191,10 +164,7 @@ final class PlaybackController {
 
     var isRendering: Bool { playing && transport?.isRendering == true }
 
-    private var currentIndex: Int? {
-        guard let currentEntryID else { return nil }
-        return queue.firstIndex { $0.id == currentEntryID }
-    }
+    private var currentIndex: Int? { queueState.index(of: currentEntryID) }
 
     func play(_ track: AudioTrack, in tracks: [AudioTrack]) {
         let supplied = tracks.contains { $0.id == track.id } ? tracks : [track] + tracks
@@ -268,22 +238,20 @@ final class PlaybackController {
         current = nil
         currentEntryID = nil
         position = 0
-        queue = []
-        originalOrder = []
+        queueState = PlaybackQueue()
         didDismiss = true
         playbackError = nil
         notifyNowPlaying()
     }
 
     func addToQueue(_ tracks: [AudioTrack], next: Bool) {
-        let additions = entryList(tracks, excluding: Set(queue.map(\.track.id)))
+        let additions = queueState.makeAdditions(tracks, preventDuplicates: deduplicationEnabled)
         guard !additions.isEmpty else { return }
-        let target = next ? (currentIndex.map { $0 + 1 } ?? 0) : queue.endIndex
-        queue.insert(contentsOf: additions, at: target)
-        let logicalTarget = next
-            ? currentEntryID.flatMap { originalOrder.firstIndex(of: $0) }.map { $0 + 1 } ?? 0
-            : originalOrder.endIndex
-        originalOrder.insert(contentsOf: additions.map(\.id), at: logicalTarget)
+        if next {
+            queueState.insert(additions, nextTo: currentEntryID)
+        } else {
+            queueState.append(additions)
+        }
         if currentEntryID == nil, let first = queue.first {
             load(first, at: 0, start: false)
         } else {
@@ -304,8 +272,7 @@ final class PlaybackController {
             flushHistory()
             transport?.reset()
         }
-        queue.remove(at: index)
-        originalOrder.removeAll { $0 == entry.id }
+        queueState.remove(at: index)
         if !removesCurrent {
             queueChanged()
         } else if !queue.isEmpty {
@@ -318,33 +285,17 @@ final class PlaybackController {
     func move(from indexes: IndexSet, to destination: Int) {
         guard !lockEnabled, !indexes.isEmpty, destination >= 0, destination <= queue.count,
               indexes.allSatisfy({ queue.indices.contains($0) }) else { return }
-        let entries = indexes.map { queue[$0] }
-        let target = destination - indexes.filter { $0 < destination }.count
-        for index in indexes.reversed() { queue.remove(at: index) }
-        queue.insert(contentsOf: entries, at: target)
-        originalOrder = queue.map(\.id)
+        queueState.move(from: indexes, to: destination)
         queueChanged()
     }
 
     func restore() {
         guard queue.isEmpty, let data = defaults.data(forKey: Self.sessionKey),
-              let session = try? JSONDecoder().decode(Session.self, from: data) else { return }
+              let session = try? JSONDecoder().decode(PlaybackQueue.Session.self, from: data) else { return }
         let tracks = accessibleTracks(for: Set(session.entries.map(\.trackID)))
-        let entries: [QueueEntry] = session.entries.compactMap { saved in
-            guard let track = tracks[saved.trackID] else { return nil }
-            return QueueEntry(id: saved.id, track: track)
-        }
-        let byID = Dictionary(entries.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let savedIndex = session.entries.firstIndex { $0.id == session.current } ?? 0
-        let following = session.entries.dropFirst(savedIndex + 1).lazy.compactMap { byID[$0.id] }.first
-        guard let entry = byID[session.current] ?? following ?? entries.first else { return }
-        queue = entries
-        originalOrder = session.originalOrder.filter { byID[$0] != nil }
-        let restoresSameItem = entry.id == session.current
-        load(
-            entry, at: restoresSameItem ? session.position : 0, start: false,
-            ended: restoresSameItem && session.ended == true
-        )
+        guard let restored = PlaybackQueue.restore(session, using: tracks) else { return }
+        queueState = restored.queue
+        load(restored.entry, at: restored.position, start: false, ended: restored.ended)
     }
 
     func reconcileLibrary() {
@@ -364,8 +315,7 @@ final class PlaybackController {
         if pausedForRemoval { transport?.pause() }
         let index = currentIndex ?? 0
         let resumed = playing
-        queue = available
-        originalOrder.removeAll { byID[$0] == nil }
+        queueState.retain(available, byID: byID)
 
         if let id = currentEntryID, let retained = byID[id] {
             current = retained.track
@@ -432,43 +382,15 @@ final class PlaybackController {
     }
 
     private func replaceQueue(_ tracks: [AudioTrack], startingAt startID: String?, shuffle: Bool) {
-        let entries = entryList(tracks)
+        let entries = PlaybackQueue.makeEntries(tracks, preventDuplicates: deduplicationEnabled)
         guard !entries.isEmpty else { return }
         transport?.pause()
         flushHistory()
         transport?.reset()
-        originalOrder = entries.map(\.id)
-        let start = startID.flatMap { id in entries.first { $0.track.id == id } }
-        if shuffle, let start {
-            queue = [start] + entries.filter { $0.id != start.id }.shuffled()
-        } else {
-            queue = shuffle ? entries.shuffled() : entries
-        }
-        if let entry = start ?? queue.first { load(entry, at: 0, start: true) }
-    }
-
-    private func entryList(_ tracks: [AudioTrack], excluding existing: Set<String> = []) -> [QueueEntry] {
-        var seen = existing
-        return tracks.compactMap { track in
-            guard !deduplicationEnabled || seen.insert(track.id).inserted else { return nil }
-            return QueueEntry(track: track)
+        if let entry = queueState.replace(with: entries, startingAt: startID, shuffled: shuffle) {
+            load(entry, at: 0, start: true)
         }
     }
-
-    private func reorderUpcoming() {
-        let split = currentIndex.map { $0 + 1 } ?? 0
-        let prefix = Array(queue.prefix(split))
-        let upcoming = Array(queue.dropFirst(split))
-        if shuffleEnabled {
-            queue = prefix + upcoming.shuffled()
-        } else {
-            let ranks = Dictionary(uniqueKeysWithValues: originalOrder.enumerated().map { ($1, $0) })
-            queue = prefix + upcoming.sorted {
-                (ranks[$0.id] ?? Int.max) < (ranks[$1.id] ?? Int.max)
-            }
-        }
-    }
-
 
     private func queueChanged() {
         transport?.refreshSuccessor()
@@ -575,16 +497,7 @@ final class PlaybackController {
     }
 
     private func successor(after id: UUID, excluding failures: Set<UUID>) -> PCMPlayback.Source? {
-        guard let index = queue.firstIndex(where: { $0.id == id }) else { return nil }
-        if repeatMode == .one, !failures.contains(id) {
-            return resolve(queue[index])
-        }
-        let later = queue.suffix(from: index + 1)
-        let wrapped = repeatMode == .all ? queue.prefix(through: index) : queue.prefix(0)
-        for candidate in later + wrapped where !failures.contains(candidate.id) {
-            if let source = resolve(candidate) { return source }
-        }
-        return nil
+        queueState.successor(after: id, repeatMode: repeatMode, excluding: failures, resolve: resolve)
     }
 
     private func transition(to id: UUID) {
@@ -671,23 +584,9 @@ final class PlaybackController {
 
     private func saveSession() {
         guard let currentEntryID else { return }
-        let saved = queue.filter { !$0.track.isTemporary }
-        guard !saved.isEmpty else {
-            defaults.set(nil, forKey: Self.sessionKey)
-            return
-        }
-        let ids = Set(saved.map(\.id))
-        let focus = ids.contains(currentEntryID)
-            ? currentEntryID
-            : queue.suffix(from: currentIndex ?? 0).first(where: { ids.contains($0.id) })?.id ?? saved[0].id
-        let session = Session(
-            entries: saved.map { SavedEntry(id: $0.id, trackID: $0.track.id) },
-            originalOrder: originalOrder.filter { ids.contains($0) },
-            current: focus,
-            position: focus == currentEntryID ? livePosition : 0,
-            ended: focus == currentEntryID && endedOccurrence
-        )
-        defaults.set(try? JSONEncoder().encode(session), forKey: Self.sessionKey)
+        let session = queueState.session(current: currentEntryID, position: { livePosition }, ended: endedOccurrence)
+        let data = session.flatMap { try? JSONEncoder().encode($0) }
+        defaults.set(data, forKey: Self.sessionKey)
     }
 
     private func saveSettings() {

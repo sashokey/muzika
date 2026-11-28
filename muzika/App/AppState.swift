@@ -11,11 +11,11 @@ enum PlayerPanel {
 @MainActor
 @Observable
 final class AppState {
-    let library = LibraryStore()
-    let history = HistoryStore()
-    let preferences = Preferences()
+    let library: LibraryStore
+    let history: HistoryStore
+    let preferences: Preferences
     let playback: PlaybackController
-    @ObservationIgnored private let system: SystemPlayback
+    @ObservationIgnored private let system: SystemPlayback?
 
     private(set) var route = LibraryRoute.home
     private var backRoutes: [LibraryRoute] = []
@@ -31,12 +31,29 @@ final class AppState {
     @ObservationIgnored private var started = false
     @ObservationIgnored private var volumeConfirmed = false
 
-    init() {
-        playback = PlaybackController(library: library)
-        system = SystemPlayback(library: library, playback: playback)
+    convenience init() {
+        let library = LibraryStore()
+        let history = HistoryStore()
+        let preferences = Preferences()
+        let playback = PlaybackController(library: library)
+        self.init(
+            library: library, history: history, preferences: preferences, playback: playback,
+            system: SystemPlayback(library: library, playback: playback)
+        )
+    }
+
+    init(library: LibraryStore, history: HistoryStore, preferences: Preferences, playback: PlaybackController,
+         system: SystemPlayback? = nil) {
+        self.library = library
+        self.history = history
+        self.preferences = preferences
+        self.playback = playback
+        self.system = system
         playback.onTrackStarted = { [weak history] track in history?.started(track) }
         playback.onListen = { [weak history] track, seconds in history?.listened(track, seconds: seconds) }
-        playback.onNowPlayingChange = { [weak system] in system?.update() }
+        if let system {
+            playback.onNowPlayingChange = { [weak system] in system?.update() }
+        }
     }
 
     var canGoBack: Bool { !backRoutes.isEmpty || settingsPage != nil || showingPlayer }

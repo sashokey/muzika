@@ -42,18 +42,6 @@ final class LibraryStore {
         return tracks + Self.newestFirst(opened)
     }
 
-    private nonisolated struct Snapshot: Codable {
-        let version: Int?
-        let sources: [LibrarySource]
-        let files: [IndexedAudioFile]
-        let lastCompletedScan: Date?
-        let issues: [LibraryScanIssue]?
-    }
-
-    private nonisolated struct SnapshotHeader: Decodable {
-        let version: Int?
-    }
-
     convenience init() {
         _ = setiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_PROCESS, IOPOL_MATERIALIZE_DATALESS_FILES_OFF)
         let store = URL.applicationSupportDirectory
@@ -175,8 +163,10 @@ final class LibraryStore {
         }
         let issues = report.errors.issues.filter { $0.sourceID.map(currentIDs.contains) ?? true }
         let completedAt = mode == .cleanup ? lastCompletedScan : Date()
-        let snapshot = Snapshot(version: 1, sources: scannedSources, files: Array(indexedFiles.values),
-                                lastCompletedScan: completedAt, issues: issues)
+        let snapshot = LibraryIndexFile.Snapshot(
+            version: 1, sources: scannedSources, files: Array(indexedFiles.values),
+            lastCompletedScan: completedAt, issues: issues
+        )
         scanError = report.errors.summary
         guard persist(snapshot) else {
             stopScan()
@@ -356,42 +346,41 @@ final class LibraryStore {
     }
 
     private func restore() {
-        guard FileManager.default.fileExists(atPath: storageURL.path) else { return }
         do {
-            let data = try Data(contentsOf: storageURL)
-            let decoder = JSONDecoder()
-            let version = try decoder.decode(SnapshotHeader.self, from: data).version ?? 0
-            guard (0...1).contains(version) else {
+            switch try LibraryIndexFile.read(from: storageURL) {
+            case .missing:
+                return
+            case .unsupported(let version):
                 unsupportedVersion = version
                 scanError = String(localized: "Unsupported library index version \(version).")
-                return
+            case .snapshot(let snapshot, let requiresMigration):
+                sources = snapshot.sources
+                lastCompletedScan = snapshot.lastCompletedScan
+                scanIssues = snapshot.issues ?? []
+                _ = checkUnavailableSources()
+                publish(Dictionary(snapshot.files.map { ($0.track.id, $0) }, uniquingKeysWith: { first, _ in first }))
+                if requiresMigration { persist() }
             }
-            let snapshot = try decoder.decode(Snapshot.self, from: data)
-            sources = snapshot.sources
-            lastCompletedScan = snapshot.lastCompletedScan
-            scanIssues = snapshot.issues ?? []
-            _ = checkUnavailableSources()
-            publish(Dictionary(snapshot.files.map { ($0.track.id, $0) }, uniquingKeysWith: { first, _ in first }))
-            if version == 0 { persist() }
         } catch {
             scanError = String(localized: "Could not read the library index. \(error.localizedDescription)")
         }
     }
 
     private func persist() {
-        let snapshot = Snapshot(version: 1, sources: sources, files: Array(files.values),
-                                lastCompletedScan: lastCompletedScan, issues: scanIssues)
+        let snapshot = LibraryIndexFile.Snapshot(
+            version: 1, sources: sources, files: Array(files.values),
+            lastCompletedScan: lastCompletedScan, issues: scanIssues
+        )
         _ = persist(snapshot)
     }
 
-    private func persist(_ snapshot: Snapshot) -> Bool {
+    private func persist(_ snapshot: LibraryIndexFile.Snapshot) -> Bool {
         if let unsupportedVersion {
             scanError = String(localized: "Unsupported library index version \(unsupportedVersion).")
             return false
         }
         do {
-            try FileManager.default.createDirectory(at: storageURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try JSONEncoder().encode(snapshot).write(to: storageURL, options: [.atomic])
+            try LibraryIndexFile.write(snapshot, to: storageURL)
             return true
         } catch {
             let persistenceError = String(localized: "Could not save the library index. \(error.localizedDescription)")

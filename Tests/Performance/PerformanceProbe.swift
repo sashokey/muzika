@@ -848,7 +848,13 @@ enum PerformanceProbe {
                                title: track.title, artist: track.artist, seconds: 25, started: true)
             } : []
             try JSONEncoder().encode(history).write(to: BenchmarkPaths.history, options: .atomic)
-            state = AppState()
+            let defaults = BenchmarkDefaults()
+            let library = LibraryStore(storageURL: BenchmarkPaths.library)
+            let playback = PlaybackController(library: library, defaults: defaults, mode: .offline)
+            state = AppState(
+                library: library, history: HistoryStore(file: BenchmarkPaths.history, defaults: defaults),
+                preferences: Preferences(defaults: defaults), playback: playback
+            )
             if stress {
                 guard let snapshot = LibraryBrowseSnapshot(tracks: state.library.tracks),
                       snapshot.songs.count == count * 2, state.history.events.count == count,

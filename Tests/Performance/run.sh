@@ -30,14 +30,7 @@ for file in source.rglob("*.swift"):
     text = file.read_text()
     if file.name == "MuzikaApp.swift":
         text = replace(text, "@main\n", "")
-    elif file.name == "AppState.swift":
-        text = replace(text, "let library = LibraryStore()", "let library = LibraryStore(storageURL: BenchmarkPaths.library)")
-        text = replace(text, "let history = HistoryStore()", "let history = HistoryStore(file: BenchmarkPaths.history)")
-        text = replace(text, "PlaybackController(library: library)", "PlaybackController(library: library, defaults: BenchmarkDefaults(), mode: .offline)")
-        text = replace(text, "    @ObservationIgnored private let system: SystemPlayback\n", "")
-        text = replace(text, "        system = SystemPlayback(library: library, playback: playback)\n", "")
-        text = replace(text, "        playback.onNowPlayingChange = { [weak system] in system?.update() }\n", "")
-    elif file.name in ["HistoryStore.swift", "Preferences.swift", "PreferencesView.swift", "SearchAndListening.swift", "TrackBrowser.swift", "FolderBrowserPage.swift"]:
+    elif file.name in ["PreferencesView.swift", "LibrarySearchPage.swift", "ListeningBrowser.swift", "TrackBrowser.swift", "FolderBrowserPage.swift"]:
         text = text.replace("UserDefaults.standard", "BenchmarkDefaults()")
         text = re.sub(r'@AppStorage\(("[^"\n]+")\)', r'@AppStorage(\1, store: BenchmarkDefaults())', text)
         if stress and file.name == "TrackBrowser.swift":
