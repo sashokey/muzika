@@ -14,6 +14,9 @@ struct ListeningBrowser: View {
     @Environment(Preferences.self) private var preferences: Preferences?
     @State private var period = ListeningPeriod.all
 
+    private static let homeSectionSpacing: CGFloat = 20
+    private static let homeHeadingSpacing: CGFloat = 10
+
     var body: some View {
         if route == .home {
             listeningScroll
@@ -64,14 +67,14 @@ struct ListeningBrowser: View {
         let latest = recentAlbums
         let repeated = history.onRepeat(in: available)
         let resumable = playback.current.flatMap { current in available.first { $0.id == current.id } }
-        return VStack(alignment: .leading, spacing: 20) {
+        return VStack(alignment: .leading, spacing: Self.homeSectionSpacing) {
             if !library.tracks.isEmpty {
                 HomeShuffleButton(allowsMotion: playbackArtworkIsVisible) {
                     playback.play(library.tracks, shuffled: true)
                 }
             }
             if !recent.isEmpty {
-                VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: Self.homeHeadingSpacing) {
                     HStack {
                         Label("Recently Played", systemImage: "clock")
                             .font(.title2.bold())
@@ -82,15 +85,15 @@ struct ListeningBrowser: View {
                             .buttonStyle(GlassHoverButtonStyle.action())
                     }
                     BrowseSongGrid(
-                        library: library, tracks: recent, playback: playback, displayAlbum: true, limit: 6,
-                        showsPlaybackEffects: playbackArtworkIsVisible
+                        library: library, tracks: recent, playback: playback,
+                        rows: .single, playbackOnly: true, showsPlaybackEffects: playbackArtworkIsVisible
                     )
                 }
             } else if history.events.isEmpty, history.continueListening, let resumable {
                 continueListening(resumable)
             }
             if !latest.isEmpty {
-                VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: Self.homeHeadingSpacing) {
                     HStack {
                         Text("Recently Added").font(.title2.bold()).accessibilityAddTraits(.isHeader)
                         Spacer()
@@ -98,7 +101,9 @@ struct ListeningBrowser: View {
                             .controlSize(.small)
                             .buttonStyle(GlassHoverButtonStyle.action())
                     }
-                    BrowseGroupGrid(groups: Array(latest.prefix(6)), library: library, playback: playback, open: navigate)
+                    BrowseGroupGrid(
+                        groups: latest, library: library, playback: playback, open: navigate, rows: .compactSingle
+                    )
                 }
             }
             if !repeated.isEmpty {
@@ -155,7 +160,7 @@ struct ListeningBrowser: View {
     }
 
     private func playbackSection(_ title: LocalizedStringResource, tracks: [AudioTrack], symbol: String) -> some View {
-        VStack(alignment: .leading, spacing: 7) {
+        VStack(alignment: .leading, spacing: Self.homeHeadingSpacing) {
             Label {
                 Text(title)
             } icon: {

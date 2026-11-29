@@ -3,6 +3,8 @@ import SwiftUI
 
 @MainActor
 struct FolderBrowserPage: View {
+    private static let rowVerticalPadding: CGFloat = 10
+
     let route: LibraryRoute
     let library: LibraryStore
     let playback: PlaybackController
@@ -57,8 +59,7 @@ struct FolderBrowserPage: View {
                     detail: folder == nil && terms.isEmpty ? "Add a folder to browse its music." : nil
                 )
             } else if folders.isEmpty {
-                BrowseTrackTable(library: library, tracks: tracks, playback: playback, sorting: $trackSort, navigate: navigate)
-                    .trackTableScrollEdge()
+                trackTable(tracks, underGlassHeader: true)
             } else if tracks.isEmpty {
                 folderList(folders)
                     .browseScrollUnderHeader()
@@ -66,26 +67,29 @@ struct FolderBrowserPage: View {
                 VSplitView {
                     folderList(folders)
                         .frame(minHeight: 54, idealHeight: min(140, Double(folders.count) * 43))
-                    BrowseTrackTable(library: library, tracks: tracks, playback: playback, sorting: $trackSort, navigate: navigate)
+                    trackTable(tracks, underGlassHeader: false)
                         .frame(minHeight: 110)
                 }
                 .contentMargins(.bottom, 0, for: .scrollIndicators)
             }
         }
-        .padding(.horizontal, 26)
         .browseGlassHeader(spacing: folders.isEmpty && !tracks.isEmpty ? BrowseLayout.headerSpacing : 0) {
             VStack(spacing: 0) {
                 BrowseHeading(title: route.title, subtitle: folder.map { _ in trackCount(descendants.count) }, back: folder == nil ? nil : back) {
-                    if folder != nil, !descendants.isEmpty {
-                        BrowsePlaybackButtons(tracks: descendants, playback: playback)
-                    }
-                    if folder != nil || !folders.isEmpty {
-                        BrowseHeaderMenus(menus: headerMenus(tracks: descendants, includesTrackMenus: folder != nil, hasFolders: !folders.isEmpty))
-                    }
-                    if folder == nil {
-                        Button("Add Folder", systemImage: "folder.badge.plus", action: addFolder)
-                            .buttonStyle(GlassHoverButtonStyle.action())
-                            .disabled(library.isScanning)
+                    HStack(spacing: BrowseLayout.headerActionSpacing) {
+                        if folder != nil, !descendants.isEmpty {
+                            BrowsePlaybackButtons(tracks: descendants, playback: playback, spacing: BrowseLayout.headerActionSpacing)
+                        }
+                        if folder != nil || !folders.isEmpty {
+                            BrowseHeaderMenus(menus: headerMenus(
+                                tracks: descendants, includesTrackMenus: folder != nil, hasFolders: !folders.isEmpty
+                            ))
+                        }
+                        if folder == nil {
+                            Button("Add Folder", systemImage: "folder.badge.plus", action: addFolder)
+                                .buttonStyle(GlassHoverButtonStyle.action())
+                                .disabled(library.isScanning)
+                        }
                     }
                 }
                 if let folder {
@@ -104,13 +108,18 @@ struct FolderBrowserPage: View {
         .windowLibraryFilter(text: $query, prompt: "Filter Folders")
     }
 
+    private func trackTable(_ tracks: [AudioTrack], underGlassHeader: Bool) -> some View {
+        BrowseTrackTable(library: library, tracks: tracks, playback: playback, sorting: $trackSort, navigate: navigate)
+            .trackTableScrollEdge(underGlassHeader: underGlassHeader)
+    }
+
     private func headerMenus(tracks: [AudioTrack], includesTrackMenus: Bool, hasFolders: Bool) -> [BrowseHeaderMenu] {
         var menus: [BrowseHeaderMenu] = includesTrackMenus ? [
             .trackSort($trackSort), .trackFilters($filters, tracks: tracks)
         ] : []
         if hasFolders {
             menus.append(BrowseHeaderMenu(id: .folderOrder, title: "Folder Order", symbol: "folder", entries: [
-                .command(Text("Ascending by Name"), selected: sortByName) { sortByName.toggle() }
+                .toggle(Text("Ascending by Name"), $sortByName)
             ]))
         }
         return menus
@@ -134,7 +143,7 @@ struct FolderBrowserPage: View {
                                 .font(.caption)
                             Image(systemName: "chevron.forward").foregroundStyle(.tertiary)
                         }
-                        .padding(.vertical, 10)
+                        .padding(.vertical, Self.rowVerticalPadding)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -150,10 +159,11 @@ struct FolderBrowserPage: View {
                     Divider().padding(.leading, 46)
                 }
             }
-            .padding(.top, 1)
+            .padding(.top, BrowseLayout.entryTopPadding(rowPadding: Self.rowVerticalPadding))
             .padding(.bottom, 12)
         }
         .browseHoverGutter()
+        .padding(.horizontal, 26)
     }
 
     private func belongs(_ file: URL, to folder: URL) -> Bool {

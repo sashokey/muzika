@@ -13,14 +13,148 @@ enum BrowseGroupPresentation {
     var dividerHeight: CGFloat { self == .list ? 1 : 0 }
 }
 
+enum GroupGridRows: Equatable {
+    case multiple
+    case single
+    case compactSingle
+
+    var minimumWidth: CGFloat { self == .compactSingle ? 108 : 132 }
+    var maximumWidth: CGFloat { self == .compactSingle ? 128 : 208 }
+}
+
+enum BrowseGridItem {
+    enum ID: Equatable {
+        case group(LibraryRoute)
+        case track(String)
+    }
+
+    case group(BrowseGroup)
+    case track(AudioTrack)
+
+    var id: ID {
+        switch self {
+        case .group(let group): .group(group.id)
+        case .track(let track): .track(track.id)
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .group(let group): group.title
+        case .track(let track): track.title
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .group(let group): group.subtitle
+        case .track(let track): artistDisplayName(track.artist)
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .group(let group): group.route.symbol
+        case .track: LibraryRoute.songs.symbol
+        }
+    }
+
+    var artworkTrack: AudioTrack? {
+        switch self {
+        case .group(let group): group.artworkTrack
+        case .track(let track): track
+        }
+    }
+
+    var menuTracks: [AudioTrack] {
+        switch self {
+        case .group(let group): group.tracks
+        case .track(let track): [track]
+        }
+    }
+}
+
+private enum BrowseGridItems {
+    case groups([BrowseGroup])
+    case tracks([AudioTrack], limit: Int?)
+
+    var count: Int {
+        switch self {
+        case .groups(let groups): groups.count
+        case .tracks(let tracks, let limit): min(limit ?? tracks.count, tracks.count)
+        }
+    }
+
+    subscript(index: Int) -> BrowseGridItem {
+        switch self {
+        case .groups(let groups): .group(groups[index])
+        case .tracks(let tracks, _): .track(tracks[index])
+        }
+    }
+
+    func hasSameRenderedItems(as other: Self, in indices: Range<Int>) -> Bool {
+        switch (self, other) {
+        case (.groups(let lhs), .groups(let rhs)):
+            return Self.sameStorage(lhs, rhs)
+        case (.tracks(let lhs, _), .tracks(let rhs, _)):
+            guard indices.upperBound <= min(count, other.count) else { return false }
+            return Self.sameStorage(lhs, rhs) || lhs[indices].elementsEqual(rhs[indices])
+        default:
+            return false
+        }
+    }
+
+    private static func sameStorage<Item>(_ lhs: [Item], _ rhs: [Item]) -> Bool {
+        guard lhs.count == rhs.count else { return false }
+        return lhs.withUnsafeBufferPointer { left in
+            rhs.withUnsafeBufferPointer { right in left.baseAddress == right.baseAddress }
+        }
+    }
+}
+
+struct BrowseGridTrackActions {
+    let select: ((AudioTrack) -> Void)?
+    let getInfo: (AudioTrack) -> Void
+    let beforePlay: (AudioTrack) -> Void
+}
+
 @MainActor
 struct BrowseGroupGrid: View {
-    let groups: [BrowseGroup]
-    let library: LibraryStore
-    let playback: PlaybackController
-    let open: (LibraryRoute) -> Void
-    var circular = false
-    var presentation: BrowseGroupPresentation = .grid
+    private let items: BrowseGridItems
+    private let library: LibraryStore
+    private let playback: PlaybackController
+    private let open: ((LibraryRoute) -> Void)?
+    private let trackActions: BrowseGridTrackActions?
+    private let circular: Bool
+    private let presentation: BrowseGroupPresentation
+    private let rows: GroupGridRows
+    private let showsPlaybackEffects: Bool
+
+    init(groups: [BrowseGroup], library: LibraryStore, playback: PlaybackController, open: @escaping (LibraryRoute) -> Void,
+         circular: Bool = false, presentation: BrowseGroupPresentation = .grid, rows: GroupGridRows = .multiple) {
+        items = .groups(groups)
+        self.library = library
+        self.playback = playback
+        self.open = open
+        self.circular = circular
+        self.presentation = presentation
+        self.rows = rows
+        trackActions = nil
+        showsPlaybackEffects = false
+    }
+
+    init(tracks: [AudioTrack], library: LibraryStore, playback: PlaybackController, actions: BrowseGridTrackActions,
+         limit: Int? = nil, rows: GroupGridRows = .multiple, showsPlaybackEffects: Bool = false) {
+        items = .tracks(tracks, limit: limit)
+        self.library = library
+        self.playback = playback
+        self.rows = rows
+        self.showsPlaybackEffects = showsPlaybackEffects
+        trackActions = actions
+        open = nil
+        circular = false
+        presentation = .grid
+    }
 
     @State private var labelHeight: CGFloat = 33
     @Environment(\.displayScale) private var displayScale
@@ -29,16 +163,19 @@ struct BrowseGroupGrid: View {
     @Environment(\.layoutDirection) private var layoutDirection
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @Environment(\.libraryPlaybackEffectsVisible) private var playbackEffectsVisible
 
     var body: some View {
         GroupGridSurface(
-            groups: groups, library: library, playback: playback, open: open, circular: circular, presentation: presentation,
-            labelHeight: labelHeight,
+            items: items, library: library, playback: playback, open: open, trackActions: trackActions,
+            circular: circular, presentation: presentation, rows: rows, labelHeight: labelHeight,
+            showsPlaybackEffects: showsPlaybackEffects,
+            currentEffectTrack: showsPlaybackEffects && playbackEffectsVisible ? playback.current : nil,
             appearance: GroupGridAppearance(
                 displayScale: displayScale, dynamicTypeSize: dynamicTypeSize, controlSize: controlSize,
                 layoutDirection: layoutDirection, colorScheme: colorScheme, reduceMotion: reduceMotion,
-                playbackEffectsVisible: playbackEffectsVisible
+                voiceOver: voiceOver, playbackEffectsVisible: playbackEffectsVisible
             )
         )
         .background(alignment: .topLeading) {
@@ -64,7 +201,10 @@ private struct GroupGridAppearance: Equatable {
     let layoutDirection: LayoutDirection
     let colorScheme: ColorScheme
     let reduceMotion: Bool
+    let voiceOver: Bool
     let playbackEffectsVisible: Bool
+
+    var usesNativeCards: Bool { dynamicTypeSize == .large && layoutDirection == .leftToRight && !voiceOver }
 }
 
 private struct GroupGridLabel: View {
@@ -86,43 +226,48 @@ private struct GroupGridLabel: View {
 
 @MainActor
 private struct GroupGridCard: View {
-    let group: BrowseGroup?
+    let item: BrowseGridItem?
     let library: LibraryStore
     let playback: PlaybackController
     let width: CGFloat
     let circular: Bool
     let presentation: BrowseGroupPresentation
     let appearance: GroupGridAppearance
-    let open: (LibraryRoute) -> Void
+    let primaryAction: (() -> Void)?
+    let getInfo: (() -> Void)?
+    let playbackTarget: ArtworkPlaybackTarget?
+    let beforePlay: (AudioTrack) -> Void
+    let effectsTrack: AudioTrack?
     var nativeCardHeight: CGFloat?
     var nativeButtonHovered: Bool?
+    var effectsOnly = false
+    var effectVisibility = ArtworkPlaybackEffectVisibility.hidden
+
+    private var isPlaybackOnly: Bool { primaryAction == nil }
 
     var body: some View {
-        if let group {
+        if let item, let playbackTarget {
             let isList = presentation == .list
             VStack(spacing: 0) {
-                Button {
-                    open(group.route)
-                } label: {
-                    cardContent(group)
-                        .frame(width: width, alignment: .leading)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .buttonPointer()
-                .accessibilityLabel(group.title)
-                .accessibilityHint(group.subtitle)
-                .modifier(ArtworkPlaybackModifier(
-                    library: library, target: .group(group.tracks), playback: playback, layout: isList ? .row : .grid,
-                    cardHoverOutset: nativeCardHeight == nil ? presentation.hoverOutset : nil,
-                    hoverOverride: nativeCardHeight.map { _ in true },
-                    buttonHoverOverride: nativeButtonHovered
-                ))
-                .contextMenu {
-                    Button("Open", systemImage: "arrow.right") { open(group.route) }
-                    Divider()
-                    PlayTracksMenu(tracks: group.tracks, playback: playback)
-                }
+                primaryContent(item)
+                    .modifier(ArtworkPlaybackModifier(
+                        library: library, target: playbackTarget, playback: playback, layout: isList ? .row : .grid,
+                        effectsTrack: effectsTrack, beforePlay: beforePlay,
+                        cardHoverOutset: nativeCardHeight == nil && !isPlaybackOnly ? presentation.hoverOutset : nil,
+                        hoverOverride: nativeCardHeight.map { _ in true }, buttonHoverOverride: nativeButtonHovered,
+                        gridArtworkHover: isPlaybackOnly, showsButton: !effectsOnly,
+                        effectsVisibilityOverride: effectsTrack == nil ? nil : effectVisibility
+                    ))
+                    .contextMenu {
+                        if case .group = item, let primaryAction {
+                            Button("Open", systemImage: "arrow.right", action: primaryAction)
+                            Divider()
+                        }
+                        PlayTracksMenu(tracks: item.menuTracks, playback: playback, allowsPlayback: !isPlaybackOnly)
+                        if let getInfo {
+                            Button("Get Info", systemImage: "info.circle", action: getInfo)
+                        }
+                    }
                 if isList && nativeCardHeight == nil {
                     Divider().padding(.leading, 46)
                 }
@@ -138,26 +283,47 @@ private struct GroupGridCard: View {
     }
 
     @ViewBuilder
-    private func cardContent(_ group: BrowseGroup) -> some View {
+    private func primaryContent(_ item: BrowseGridItem) -> some View {
+        if let primaryAction {
+            Button(action: primaryAction) {
+                cardContent(item)
+                    .frame(width: width, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .buttonPointer()
+            .accessibilityLabel(item.title)
+            .accessibilityHint(item.subtitle)
+        } else {
+            cardContent(item)
+                .frame(width: width, alignment: .leading)
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel(item.title)
+                .accessibilityHint(item.subtitle)
+        }
+    }
+
+    @ViewBuilder
+    private func cardContent(_ item: BrowseGridItem) -> some View {
         if let nativeCardHeight {
             Color.clear.frame(width: width, height: nativeCardHeight - presentation.dividerHeight)
         } else if presentation == .list {
             HStack(spacing: 10) {
-                BrowseArtwork(library: library, track: group.artworkTrack, symbol: group.route.symbol,
+                BrowseArtwork(library: library, track: item.artworkTrack, symbol: item.symbol,
                               pixelSize: BrowseArtwork.smallThumbnailPixels, circular: circular)
                     .frame(width: 36, height: 36)
-                Text(group.title).lineLimit(1)
+                Text(item.title).lineLimit(1)
                 Spacer()
-                Text(group.subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Text(item.subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 Image(systemName: "chevron.forward").foregroundStyle(.tertiary)
             }
             .padding(.vertical, BrowseGroupList.rowVerticalPadding)
         } else {
             let pixels = Int(ceil(width * appearance.displayScale / 32)) * 32
             VStack(alignment: .leading, spacing: 4) {
-                BrowseArtwork(library: library, track: group.artworkTrack, symbol: group.route.symbol,
+                BrowseArtwork(library: library, track: item.artworkTrack, symbol: item.symbol,
                               pixelSize: min(320, max(96, pixels)), circular: circular)
-                GroupGridLabel(title: group.title, subtitle: group.subtitle)
+                GroupGridLabel(title: item.title, subtitle: item.subtitle)
             }
         }
     }
@@ -178,7 +344,12 @@ private final class GroupGridHoverBackdropHost: NSHostingView<GroupGridHoverBack
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
+private final class GroupGridEffectsHost: NSHostingView<GroupGridCard> {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
 private final class GroupGridInteractionHost: NSHostingView<GroupGridCard> {
+    var restrictsHitToPlayButton = false
     private var fade: Task<Void, Never>?
 
     var isFading: Bool { fade != nil }
@@ -186,7 +357,15 @@ private final class GroupGridInteractionHost: NSHostingView<GroupGridCard> {
     isolated deinit { fade?.cancel() }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
-        isFading ? nil : super.hitTest(point)
+        guard !isFading else { return nil }
+        if restrictsHitToPlayButton {
+            let artwork = CGRect(x: bounds.minX, y: isFlipped ? bounds.minY : bounds.maxY - bounds.width,
+                                 width: bounds.width, height: bounds.width)
+            guard ArtworkPlaybackLayout.grid.containsButton(at: convert(point, from: superview), in: artwork) else {
+                return nil
+            }
+        }
+        return super.hitTest(point)
     }
 
     func present(_ root: GroupGridCard, in frame: CGRect, animated: Bool, startsHidden: Bool = false) {
@@ -254,8 +433,6 @@ private extension NSView {
 private struct GroupGridLayout: Equatable {
     private static let columnSpacing: CGFloat = 16
     private static let rowSpacing: CGFloat = 19
-    private static let minimumWidth: CGFloat = 132
-    private static let maximumWidth: CGFloat = 208
 
     let width: CGFloat
     let itemCount: Int
@@ -264,17 +441,20 @@ private struct GroupGridLayout: Equatable {
     let rowHeight: CGFloat
     let presentation: BrowseGroupPresentation
 
-    init(width: CGFloat, labelHeight: CGFloat, itemCount: Int, presentation: BrowseGroupPresentation) {
+    init(width: CGFloat, labelHeight: CGFloat, itemCount: Int, presentation: BrowseGroupPresentation,
+         rows: GroupGridRows = .multiple) {
         self.width = width
-        self.itemCount = itemCount
         self.presentation = presentation
         if presentation == .list {
             columns = 1
+            self.itemCount = itemCount
             itemWidth = width
             rowHeight = max(36, labelHeight) + BrowseGroupList.rowVerticalPadding * 2 + presentation.dividerHeight
         } else {
-            columns = max(1, Int((width + Self.columnSpacing) / (Self.minimumWidth + Self.columnSpacing)))
-            itemWidth = min(Self.maximumWidth, max(0, (width - CGFloat(columns - 1) * Self.columnSpacing) / CGFloat(columns)))
+            columns = max(1, Int((width + Self.columnSpacing) / (rows.minimumWidth + Self.columnSpacing)))
+            self.itemCount = rows == .multiple ? itemCount : min(itemCount, columns)
+            let availableWidth = width - CGFloat(columns - 1) * Self.columnSpacing
+            itemWidth = min(rows.maximumWidth, max(0, availableWidth / CGFloat(columns)))
             rowHeight = itemWidth + 4 + labelHeight
         }
     }
@@ -300,14 +480,20 @@ private struct GroupGridLayout: Equatable {
 }
 
 private struct GroupGridSurface: NSViewRepresentable {
-    let groups: [BrowseGroup]
+    let items: BrowseGridItems
     let library: LibraryStore
     let playback: PlaybackController
-    let open: (LibraryRoute) -> Void
+    let open: ((LibraryRoute) -> Void)?
+    let trackActions: BrowseGridTrackActions?
     let circular: Bool
     let presentation: BrowseGroupPresentation
+    let rows: GroupGridRows
     let labelHeight: CGFloat
+    let showsPlaybackEffects: Bool
+    let currentEffectTrack: AudioTrack?
     let appearance: GroupGridAppearance
+
+    private var isPlaybackOnly: Bool { open == nil && trackActions?.select == nil }
 
     func makeNSView(context: Context) -> Viewport { Viewport() }
 
@@ -319,7 +505,7 @@ private struct GroupGridSurface: NSViewRepresentable {
     }
 
     private func layout(width: CGFloat) -> GroupGridLayout {
-        GroupGridLayout(width: width, labelHeight: labelHeight, itemCount: groups.count, presentation: presentation)
+        GroupGridLayout(width: width, labelHeight: labelHeight, itemCount: items.count, presentation: presentation, rows: rows)
     }
 
     final class Viewport: NSView {
@@ -335,6 +521,9 @@ private struct GroupGridSurface: NSViewRepresentable {
         private var nativeCards = false
         private var tracking: NSTrackingArea?
         private var interaction: GroupGridInteractionHost?
+        private var effects: GroupGridEffectsHost?
+        private var renderedEffects: (id: String, frame: CGRect, buttonHovered: Bool,
+                                      visibility: ArtworkPlaybackEffectVisibility)?
         private var hoverBackdrop: GroupGridHoverBackdropHost?
         private var fadingBackdrop: GroupGridHoverBackdropHost?
         private var fadeRemoval: Task<Void, Never>?
@@ -351,10 +540,10 @@ private struct GroupGridSurface: NSViewRepresentable {
         func configure(_ next: GroupGridSurface) {
             let previous = configuration
             configuration = next
-            let useNative = next.appearance.dynamicTypeSize == .large &&
-                next.appearance.layoutDirection == .leftToRight && !NSWorkspace.shared.isVoiceOverEnabled
+            let useNative = next.appearance.usesNativeCards
             if useNative != nativeCards {
                 clearInteraction()
+                clearPlaybackEffects()
                 for view in cards.values { view.removeFromSuperview() }
                 for view in spare { view.removeFromSuperview() }
                 cards.removeAll()
@@ -364,8 +553,10 @@ private struct GroupGridSurface: NSViewRepresentable {
             }
             requiresRefresh = requiresRefresh || previous.map {
                 $0.library !== next.library || $0.playback !== next.playback || $0.circular != next.circular
-                    || $0.presentation != next.presentation
-                    || $0.appearance != next.appearance || !Self.sameGroups($0.groups, next.groups)
+                    || $0.presentation != next.presentation || $0.rows != next.rows
+                    || $0.isPlaybackOnly != next.isPlaybackOnly || $0.showsPlaybackEffects != next.showsPlaybackEffects
+                    || $0.appearance != next.appearance
+                    || !$0.items.hasSameRenderedItems(as: next.items, in: currentItems)
             } ?? true
             connectToScrollView()
             needsLayout = true
@@ -377,6 +568,7 @@ private struct GroupGridSurface: NSViewRepresentable {
                     NotificationCenter.default.removeObserver(self, name: name, object: window)
                 }
                 clearInteraction()
+                clearPlaybackEffects()
             }
             super.viewWillMove(toWindow: newWindow)
         }
@@ -411,7 +603,10 @@ private struct GroupGridSurface: NSViewRepresentable {
 
         override func mouseEntered(with event: NSEvent) { updateInteraction(at: event.locationInWindow) }
         override func mouseMoved(with event: NSEvent) { updateInteraction(at: event.locationInWindow) }
-        override func mouseExited(with event: NSEvent) { clearInteraction(animateButton: true) }
+        override func mouseExited(with event: NSEvent) {
+            clearInteraction(animateButton: true)
+            reconcilePlaybackEffects()
+        }
         @objc private func keyWindowChanged() { updateInteraction() }
 
         private func connectToScrollView() {
@@ -443,6 +638,7 @@ private struct GroupGridSurface: NSViewRepresentable {
             currentLayout = layout
             requiresRefresh = false
 
+            if refresh { clearPlaybackEffects() }
             if refresh || interactionIndex.map({ !items.contains($0) }) == true { clearInteraction() }
             for index in Array(cards.keys) where !items.contains(index) {
                 guard let view = cards.removeValue(forKey: index) else { continue }
@@ -477,7 +673,7 @@ private struct GroupGridSurface: NSViewRepresentable {
             for view in spare {
                 if let native = view as? NativeGroupCard {
                     native.releaseContent()
-                } else if let host = view as? CardHost, host.rootView.group != nil {
+                } else if let host = view as? CardHost, host.rootView.item != nil {
                     host.prepareForReuse()
                     host.rootView = card(configuration, index: nil, width: layout.itemWidth)
                 }
@@ -488,31 +684,136 @@ private struct GroupGridSurface: NSViewRepresentable {
         }
 
         private func render(_ view: NSView, index: Int, layout: GroupGridLayout, configuration: GroupGridSurface) {
-            let group = configuration.groups[index]
+            let item = configuration.items[index]
             let frame = layout.frame(for: index, rightToLeft: configuration.appearance.layoutDirection == .rightToLeft)
             if let native = view as? NativeGroupCard {
-                native.configure(group: group, library: configuration.library, playback: configuration.playback,
+                native.configure(item: item, library: configuration.library, playback: configuration.playback,
                                  presentation: configuration.presentation, circular: configuration.circular,
                                  frame: frame, displayScale: configuration.appearance.displayScale,
-                                 open: { [weak self] route in self?.configuration?.open(route) })
+                                 select: primaryAction(for: item, in: configuration), getInfo: getInfo(for: item),
+                                 playArtwork: configuration.isPlaybackOnly && configuration.appearance.playbackEffectsVisible
+                                    ? artworkAction(for: item) : nil)
             } else if let host = view as? CardHost {
-                if let previous = host.rootView.group, previous.id != group.id { host.prepareForReuse() }
+                if let previous = host.rootView.item, previous.id != item.id { host.prepareForReuse() }
                 host.rootView = card(configuration, index: index, width: layout.itemWidth)
                 host.frame = frame
             }
         }
 
+        private func primaryAction(for item: BrowseGridItem, in configuration: GroupGridSurface) -> (() -> Void)? {
+            switch item {
+            case .group(let group):
+                let route = group.route
+                return { [weak self] in self?.configuration?.open?(route) }
+            case .track(let track):
+                guard configuration.trackActions?.select != nil else { return nil }
+                return { [weak self] in self?.configuration?.trackActions?.select?(track) }
+            }
+        }
+
+        private func getInfo(for item: BrowseGridItem) -> (() -> Void)? {
+            guard case .track(let track) = item else { return nil }
+            return { [weak self] in self?.configuration?.trackActions?.getInfo(track) }
+        }
+
+        private func playbackTarget(for item: BrowseGridItem) -> ArtworkPlaybackTarget {
+            switch item {
+            case .group(let group):
+                return .group(group.tracks)
+            case .track(let track):
+                return .gridTrack(track) { [weak self] in
+                    guard case .tracks(let tracks, _)? = self?.configuration?.items else { return [] }
+                    return tracks
+                }
+            }
+        }
+
+        private func artworkAction(for item: BrowseGridItem) -> () -> Void {
+            let target = playbackTarget(for: item)
+            return { [weak self] in
+                guard let configuration = self?.configuration else { return }
+                target.playOrPause(using: configuration.playback) { configuration.trackActions?.beforePlay($0) }
+            }
+        }
+
         private func card(_ configuration: GroupGridSurface, index: Int?, width: CGFloat,
-                          nativeCardHeight: CGFloat? = nil, nativeButtonHovered: Bool? = nil) -> GroupGridCard {
-            GroupGridCard(group: index.map { configuration.groups[$0] }, library: configuration.library,
-                          playback: configuration.playback, width: width, circular: configuration.circular,
-                          presentation: configuration.presentation, appearance: configuration.appearance,
-                          open: { [weak self] route in self?.configuration?.open(route) },
-                          nativeCardHeight: nativeCardHeight, nativeButtonHovered: nativeButtonHovered)
+                          nativeCardHeight: CGFloat? = nil, nativeButtonHovered: Bool? = nil,
+                          effectsOnly: Bool = false) -> GroupGridCard {
+            let item = index.map { configuration.items[$0] }
+            let effectsTrack: AudioTrack?
+            if case .track(let track)? = item, configuration.showsPlaybackEffects, nativeCardHeight == nil || effectsOnly {
+                effectsTrack = track
+            } else {
+                effectsTrack = nil
+            }
+            return GroupGridCard(
+                item: item, library: configuration.library, playback: configuration.playback,
+                width: width, circular: configuration.circular, presentation: configuration.presentation,
+                appearance: configuration.appearance,
+                primaryAction: item.flatMap { primaryAction(for: $0, in: configuration) },
+                getInfo: item.flatMap(getInfo(for:)), playbackTarget: item.map(playbackTarget(for:)),
+                beforePlay: { [weak self] track in self?.configuration?.trackActions?.beforePlay(track) },
+                effectsTrack: effectsTrack, nativeCardHeight: nativeCardHeight,
+                nativeButtonHovered: nativeButtonHovered, effectsOnly: effectsOnly
+            )
+        }
+
+        private func reconcilePlaybackEffects() {
+            guard !requiresRefresh, let configuration, let track = configuration.currentEffectTrack,
+                  let (index, view) = cards.first(where: { configuration.items[$0.key].id == .track(track.id) }) else {
+                clearPlaybackEffects()
+                return
+            }
+            let frame = view.frame
+            let artwork = CGRect(x: frame.minX, y: frame.minY, width: frame.width, height: frame.width)
+            let visibility = ArtworkPlaybackEffectVisibility(
+                artwork: artwork, viewport: visibleRect,
+                rightToLeft: configuration.appearance.layoutDirection == .rightToLeft
+            )
+            if let host = view as? CardHost {
+                var card = host.rootView
+                if card.effectVisibility != visibility {
+                    card.effectVisibility = visibility
+                    host.rootView = card
+                }
+                return
+            }
+            guard visibility.wave || visibility.spectrum else {
+                clearPlaybackEffects()
+                return
+            }
+            let buttonHovered = interactionIndex == index
+            guard renderedEffects?.id != track.id || renderedEffects?.frame != frame
+                    || renderedEffects?.buttonHovered != buttonHovered
+                    || renderedEffects?.visibility != visibility else { return }
+            var root = card(configuration, index: index, width: frame.width, nativeCardHeight: frame.height,
+                            nativeButtonHovered: buttonHovered, effectsOnly: true)
+            root.effectVisibility = visibility
+            let host = effects ?? GroupGridEffectsHost(rootView: root)
+            host.sizingOptions = []
+            host.rootView = root
+            host.frame = frame
+            host.isHidden = false
+            addSubview(host, positioned: .above, relativeTo: view)
+            effects = host
+            renderedEffects = (track.id, frame, buttonHovered, visibility)
+        }
+
+        private func clearPlaybackEffects() {
+            guard renderedEffects != nil, let effects, let configuration else { return }
+            effects.isHidden = true
+            effects.rootView = card(configuration, index: nil, width: 0)
+            renderedEffects = nil
         }
 
         private func updateInteraction(at location: NSPoint? = nil) {
-            guard nativeCards, let configuration, let window, window.isKeyWindow else {
+            let previousIndex = interactionIndex
+            defer {
+                if location == nil || previousIndex != interactionIndex {
+                    reconcilePlaybackEffects()
+                }
+            }
+            guard nativeCards, !requiresRefresh, let configuration, let window, window.isKeyWindow else {
                 clearInteraction()
                 return
             }
@@ -524,7 +825,14 @@ private struct GroupGridSurface: NSViewRepresentable {
             }
             let frame = view.frame
             let buttonHovered: Bool?
-            if configuration.presentation == .list, let size = ArtworkPlaybackLayout.row.artworkSize {
+            if configuration.isPlaybackOnly {
+                let artwork = CGRect(x: frame.minX, y: frame.minY, width: frame.width, height: frame.width)
+                guard configuration.appearance.playbackEffectsVisible, artwork.contains(point) else {
+                    clearInteraction(animateButton: true)
+                    return
+                }
+                buttonHovered = true
+            } else if configuration.presentation == .list, let size = ArtworkPlaybackLayout.row.artworkSize {
                 let artwork = CGRect(x: frame.minX, y: frame.minY + BrowseGroupList.rowVerticalPadding,
                                      width: size, height: size)
                 buttonHovered = ArtworkPlaybackLayout.row.buttonFrame(in: artwork).contains(point)
@@ -541,8 +849,9 @@ private struct GroupGridSurface: NSViewRepresentable {
             if entersRow {
                 clearInteraction()
                 interactionIndex = index
-                placeHoverBackdrop(behind: view, presentation: configuration.presentation,
-                                   animated: animated)
+                if !configuration.isPlaybackOnly {
+                    placeHoverBackdrop(behind: view, presentation: configuration.presentation, animated: animated)
+                }
             }
             interactionButtonHovered = buttonHovered
             if interaction == nil {
@@ -553,6 +862,7 @@ private struct GroupGridSurface: NSViewRepresentable {
                 interaction = host
             }
             guard let interaction else { return }
+            interaction.restrictsHitToPlayButton = configuration.isPlaybackOnly
             if fadesButton {
                 interaction.fadeOut(animated: animated) { [weak interaction] in
                     interaction?.present(root, in: frame, animated: false)
@@ -614,20 +924,13 @@ private struct GroupGridSurface: NSViewRepresentable {
             interactionButtonHovered = nil
             if let interaction, let configuration {
                 let empty = card(configuration, index: nil, width: 0)
-                if animateButton, buttonWasVisible, configuration.presentation == .list {
+                if animateButton, buttonWasVisible, configuration.presentation == .list || configuration.isPlaybackOnly {
                     interaction.fadeOut(animated: !configuration.appearance.reduceMotion) { [weak interaction] in
                         interaction?.conceal(with: empty)
                     }
                 } else {
                     interaction.conceal(with: empty)
                 }
-            }
-        }
-
-        private static func sameGroups(_ lhs: [BrowseGroup], _ rhs: [BrowseGroup]) -> Bool {
-            guard lhs.count == rhs.count else { return false }
-            return lhs.withUnsafeBufferPointer { left in
-                rhs.withUnsafeBufferPointer { right in left.baseAddress == right.baseAddress }
             }
         }
     }

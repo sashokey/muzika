@@ -184,15 +184,17 @@ struct PreferencesView: View {
                         Text("Grid").tag(true)
                     }
                     .id(PreferencesItem.historyView)
-                    Picker(PreferencesItem.coverArt.title, selection: $preferences.coverStyle) {
-                        ForEach(CoverStyle.allCases) { style in
-                            Text(style.title)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .tag(style)
+                    LabeledContent(PreferencesItem.coverArt.title) {
+                        Picker(PreferencesItem.coverArt.title, selection: $preferences.coverStyle) {
+                            ForEach(CoverStyle.allCases) { style in
+                                Text(style.title).tag(style)
+                            }
                         }
+                        .pickerStyle(.radioGroup)
+                        .horizontalRadioGroupLayout()
+                        .labelsHidden()
+                        .fixedSize(horizontal: true, vertical: false)
                     }
-                    .accessibilityLabel("Cover art")
-                    .pickerStyle(.inline)
                     .id(PreferencesItem.coverArt)
                     Toggle(PreferencesItem.nowPlayingAlbum.title, isOn: $preferences.showsNowPlayingAlbum)
                         .id(PreferencesItem.nowPlayingAlbum)

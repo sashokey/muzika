@@ -7,48 +7,54 @@ struct BrowseTrackTable: View {
     let tracks: [AudioTrack]
     let playback: PlaybackController
     var sorting: Binding<TrackSortOrder>? = nil
-    var highlightsCellsOnHover = true
-    var usesSongsArtwork = false
     var navigate: ((LibraryRoute) -> Void)? = nil
     var beforePlay: (AudioTrack) -> Void = { _ in }
 
     @Environment(Preferences.self) private var preferences: Preferences?
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.controlSize) private var controlSize
     @State private var selection: Set<String> = []
     @State private var details: AudioTrack?
     @State private var ownSorting: TrackSortOrder?
 
     var body: some View {
         let rows = sorting == nil ? ownSorting?.sorted(tracks) ?? tracks : tracks
+        let qualityDisplay = preferences?.audioQuality ?? .fileFormat
         Table(rows, selection: $selection, sortOrder: headerSorting) {
             TableColumn(BrowseSort.title.displayTitle, sortUsing: TrackSortOrder(key: .title)) { track in
-                trackCell(HStack(spacing: usesSongsArtwork ? 0 : ArtworkPlaybackLayout.songArtworkGap) {
+                HStack(spacing: ArtworkPlaybackLayout.songArtworkGap) {
                     trackArtwork(track, in: rows)
                     Text(track.title).lineLimit(1)
-                })
+                }
             }
             .width(min: 105, ideal: 164)
 
             TableColumn(BrowseSort.artist.displayTitle, sortUsing: TrackSortOrder(key: .artist)) { track in
-                trackCell(Text(artistDisplayName(track.artist)).lineLimit(1))
+                Text(artistDisplayName(track.artist)).lineLimit(1)
             }
             .width(min: 67, ideal: 107)
 
             TableColumn(BrowseSort.album.displayTitle, sortUsing: TrackSortOrder(key: .album)) { track in
-                trackCell(Text(albumDisplayName(track.album)).lineLimit(1))
+                Text(albumDisplayName(track.album)).lineLimit(1)
             }
             .width(min: 67, ideal: 112)
 
-            TableColumn(BrowseSort.quality.displayTitle, sortUsing: TrackSortOrder(key: .quality)) { track in
-                trackCell(Text((preferences?.audioQuality ?? .fileFormat).value(for: track)).lineLimit(1))
+            TableColumn(qualityDisplay.title, sortUsing: TrackSortOrder(key: .quality)) { track in
+                Text(qualityDisplay.value(for: track)).lineLimit(1)
             }
-            .width(min: 53, ideal: 78)
+            .width(min: 76, ideal: 90)
 
             TableColumn(BrowseSort.duration.displayTitle, sortUsing: TrackSortOrder(key: .duration)) { track in
-                trackCell(Text(timeLabel(track.duration)).monospacedDigit())
+                Text(timeLabel(track.duration)).monospacedDigit()
             }
             .width(min: 62, ideal: 69, max: 86)
         }
         .tableStyle(.inset(alternatesRowBackgrounds: true))
+        .transformEnvironment(\.defaultMinListRowHeight) { height in
+            if dynamicTypeSize == .large && controlSize == .regular {
+                height = max(height, 30)
+            }
+        }
         .contextMenu(forSelectionType: String.self) { ids in
             if !ids.isEmpty {
                 PlayTracksMenu(tracks: rows.filter { ids.contains($0.id) }, playback: playback)
@@ -78,39 +84,17 @@ struct BrowseTrackTable: View {
         .sheet(item: $details) { TrackInfoView(library: library, track: $0) }
     }
 
-    @ViewBuilder
     private func trackArtwork(_ track: AudioTrack, in rows: [AudioTrack]) -> some View {
         let size = ArtworkPlaybackLayout.songArtworkSize
-        let artwork = BrowseArtwork(
-            library: library, track: track,
-            pixelSize: usesSongsArtwork ? BrowseArtwork.songThumbnailPixels : BrowseArtwork.smallThumbnailPixels,
-            cornerRadius: usesSongsArtwork ? 2 : BrowseArtwork.defaultCornerRadius
+        return BrowseArtwork(
+            library: library, track: track, pixelSize: BrowseArtwork.songThumbnailPixels,
+            cornerRadius: ArtworkPlaybackLayout.songArtworkCornerRadius
         )
         .frame(width: size, height: size)
-        if usesSongsArtwork {
-            artwork
-                .frame(width: ArtworkPlaybackLayout.song.hitWidth, alignment: .leading)
-                .modifier(ArtworkPlaybackModifier(
-                    library: library, target: .track(track, queue: rows), playback: playback,
-                    layout: .song, beforePlay: beforePlay, cardHoverOutset: nil
-                ))
-        } else {
-            artwork.overlay {
-                if playback.current?.id == track.id {
-                    ArtworkSpectrumBadge(playback: playback, diameter: 19, style: .circle)
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func trackCell<Content: View>(_ content: Content) -> some View {
-        let cell = content.frame(maxWidth: .infinity, alignment: .leading)
-        if highlightsCellsOnHover {
-            cell.liquidGlassHover()
-        } else {
-            cell
-        }
+        .modifier(ArtworkPlaybackModifier(
+            library: library, target: .track(track, queue: rows), playback: playback,
+            layout: .song, beforePlay: beforePlay, cardHoverOutset: nil
+        ))
     }
 
     private var headerSorting: Binding<[TrackSortOrder]> {

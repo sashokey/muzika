@@ -18,10 +18,12 @@ final class NativeGroupCard: NSButton {
     private let detailText = CATextLayer()
     private let arrow = CALayer()
     private let divider = CALayer()
-    private(set) var group: BrowseGroup?
+    private var item: BrowseGridItem?
     private weak var library: LibraryStore?
     private weak var playback: PlaybackController?
-    private var open: ((LibraryRoute) -> Void)?
+    private var select: (() -> Void)?
+    private var getInfo: (() -> Void)?
+    private var playArtwork: (() -> Void)?
     private var presentation = BrowseGroupPresentation.grid
     private var circular = false
     private var thumbnailKey: String?
@@ -44,7 +46,7 @@ final class NativeGroupCard: NSButton {
         title = ""
         isBordered = false
         target = self
-        action = #selector(openGroup)
+        action = #selector(selectItem)
         wantsLayer = true
         layerContentsRedrawPolicy = .onSetNeedsDisplay
         art.contentsGravity = .resizeAspectFill
@@ -67,27 +69,35 @@ final class NativeGroupCard: NSButton {
     override func resetCursorRects() {
         super.resetCursorRects()
         let rect = bounds.intersection(visibleRect)
-        if isEnabled && !isHiddenOrHasHiddenAncestor && !rect.isEmpty {
+        if isEnabled && select != nil && !isHiddenOrHasHiddenAncestor && !rect.isEmpty {
             addCursorRect(rect, cursor: .pointingHand)
         }
     }
 
-    func configure(group: BrowseGroup, library: LibraryStore, playback: PlaybackController, presentation: BrowseGroupPresentation,
-                   circular: Bool, frame: CGRect, displayScale: CGFloat, open: @escaping (LibraryRoute) -> Void) {
-        self.group = group
+    func configure(item: BrowseGridItem, library: LibraryStore, playback: PlaybackController, presentation: BrowseGroupPresentation,
+                   circular: Bool, frame: CGRect, displayScale: CGFloat, select: (() -> Void)?, getInfo: (() -> Void)?,
+                   playArtwork: (() -> Void)?) {
+        let hadPrimaryAction = self.select != nil
+        self.item = item
         self.library = library
         self.playback = playback
-        self.open = open
+        self.select = select
+        self.getInfo = getInfo
+        self.playArtwork = playArtwork
         self.presentation = presentation
         self.circular = circular
         scale = displayScale
         if self.frame != frame { self.frame = frame }
-        setAccessibilityLabel(group.title)
-        setAccessibilityHelp(group.subtitle)
+        if hadPrimaryAction != (select != nil) {
+            window?.invalidateCursorRects(for: self)
+        }
+        setAccessibilityRole(select == nil && playArtwork == nil ? .group : .button)
+        setAccessibilityLabel(item.title)
+        setAccessibilityHelp(item.subtitle)
         let pixels = presentation == .list
             ? BrowseArtwork.smallThumbnailPixels
             : min(320, max(96, Int(ceil(frame.width * displayScale / 32)) * 32))
-        updateThumbnail(track: group.artworkTrack, library: library, pixels: pixels)
+        updateThumbnail(track: item.artworkTrack, library: library, pixels: pixels)
         updateLayers()
     }
 
@@ -99,7 +109,10 @@ final class NativeGroupCard: NSButton {
         art.contents = nil
         mainText.string = nil
         detailText.string = nil
-        group = nil
+        item = nil
+        select = nil
+        getInfo = nil
+        playArtwork = nil
     }
 
     private func updateThumbnail(track: AudioTrack?, library: LibraryStore, pixels: Int) {
@@ -130,7 +143,7 @@ final class NativeGroupCard: NSButton {
     override func draw(_ dirtyRect: NSRect) {}
 
     private func updateLayers() {
-        guard let group else { return }
+        guard let item else { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
@@ -142,37 +155,37 @@ final class NativeGroupCard: NSButton {
             divider.backgroundColor = NSColor.separatorColor.cgColor
             for part in [art, placeholder, mainText, detailText, arrow] { part.contentsScale = scale }
             if presentation == .list {
-                layoutList(group)
+                layoutList(item)
             } else {
-                layoutGrid(group)
+                layoutGrid(item)
             }
             art.cornerRadius = circular ? art.bounds.width / 2 : 9
-            let icon = makeSymbol(group.route.symbol, size: max(14, art.bounds.width * 0.29), weight: .medium)
+            let icon = makeSymbol(item.symbol, size: max(14, art.bounds.width * 0.29), weight: .medium)
             setSymbol(icon, on: placeholder, center: CGPoint(x: art.bounds.midX, y: art.bounds.midY))
         }
         updateArtworkContents()
     }
 
-    private func layoutGrid(_ group: BrowseGroup) {
+    private func layoutGrid(_ item: BrowseGridItem) {
         art.frame = CGRect(x: 0, y: 0, width: bounds.width, height: bounds.width)
         let titleY = art.frame.maxY + 4
         let titleHeight = lineHeight(Self.gridTitleFont)
-        setText(group.title, on: mainText, font: Self.gridTitleFont, x: 0, y: titleY, width: bounds.width)
-        setText(group.subtitle, on: detailText, font: Self.captionFont,
+        setText(item.title, on: mainText, font: Self.gridTitleFont, x: 0, y: titleY, width: bounds.width)
+        setText(item.subtitle, on: detailText, font: Self.captionFont,
                 x: 0, y: titleY + titleHeight + 4, width: bounds.width)
         arrow.isHidden = true
         divider.isHidden = true
     }
 
-    private func layoutList(_ group: BrowseGroup) {
+    private func layoutList(_ item: BrowseGridItem) {
         art.frame = CGRect(x: 0, y: BrowseGroupList.rowVerticalPadding, width: 36, height: 36)
         let icon = makeSymbol("chevron.forward", size: NSFont.systemFontSize, weight: .regular)
         let arrowWidth = icon?.size.width ?? 0
-        let captionWidth = ceil((group.subtitle as NSString).size(withAttributes: [.font: Self.captionFont]).width)
+        let captionWidth = ceil((item.subtitle as NSString).size(withAttributes: [.font: Self.captionFont]).width)
         let captionX = max(46, bounds.maxX - arrowWidth - 10 - captionWidth)
-        setText(group.title, on: mainText, font: Self.listTitleFont, x: 46,
+        setText(item.title, on: mainText, font: Self.listTitleFont, x: 46,
                 y: (art.frame.midY - lineHeight(Self.listTitleFont) / 2).rounded(.down), width: captionX - 56)
-        setText(group.subtitle, on: detailText, font: Self.captionFont, x: captionX,
+        setText(item.subtitle, on: detailText, font: Self.captionFont, x: captionX,
                 y: (art.frame.midY - lineHeight(Self.captionFont) / 2).rounded(.down), width: captionWidth)
         setSymbol(icon, on: arrow, center: CGPoint(x: bounds.maxX - arrowWidth / 2, y: art.frame.midY))
         arrow.isHidden = false
@@ -221,27 +234,51 @@ final class NativeGroupCard: NSButton {
         return image
     }
 
-    @objc private func openGroup() {
-        if let group { open?(group.route) }
+    override func mouseDown(with event: NSEvent) {
+        if select != nil { super.mouseDown(with: event) }
     }
 
-    override func menu(for event: NSEvent) -> NSMenu? {
-        guard let group, let playback else { return nil }
-        let menu = NSMenu()
-        let open = self.open
-        menu.addItem(ActionItem(title: String(localized: "Open"), symbol: "arrow.right") { open?(group.route) })
-        menu.addItem(.separator())
-        menu.addItem(ActionItem(title: String(localized: "Play"), symbol: "play") { playback.play(group.tracks, shuffled: false) })
-        if group.tracks.count > 1 {
-            menu.addItem(ActionItem(title: String(localized: "Shuffle"), symbol: "shuffle") { playback.play(group.tracks, shuffled: true) })
+    override func accessibilityPerformPress() -> Bool {
+        guard playArtwork != nil else { return super.accessibilityPerformPress() }
+        guard isEnabled else { return false }
+        selectItem()
+        return true
+    }
+
+    override func accessibilityCustomActions() -> [NSAccessibilityCustomAction]? {
+        guard isEnabled, playArtwork != nil, case .track(let track)? = item, let playback else {
+            return super.accessibilityCustomActions()
         }
-        menu.addItem(ActionItem(title: String(localized: "Play Next"), symbol: "text.insert") { playback.addToQueue(group.tracks, next: true) })
-        menu.addItem(ActionItem(title: String(localized: "Add to Queue"), symbol: "text.append") { playback.addToQueue(group.tracks, next: false) })
-        if group.tracks.count == 1, let track = group.tracks.first {
+        let name = playback.current?.id == track.id && playback.playing ? String(localized: "Pause") : String(localized: "Play")
+        return [NSAccessibilityCustomAction(name: name) { [weak self] in self?.accessibilityPerformPress() ?? false }]
+    }
+
+    @objc private func selectItem() { (select ?? playArtwork)?() }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        guard let item, let playback else { return nil }
+        let menu = NSMenu()
+        let tracks = item.menuTracks
+        if case .group = item, let select {
+            menu.addItem(ActionItem(title: String(localized: "Open"), symbol: "arrow.right", invoke: select))
+            menu.addItem(.separator())
+        }
+        if select != nil {
+            menu.addItem(ActionItem(title: String(localized: "Play"), symbol: "play") { playback.play(tracks, shuffled: false) })
+            if tracks.count > 1 {
+                menu.addItem(ActionItem(title: String(localized: "Shuffle"), symbol: "shuffle") { playback.play(tracks, shuffled: true) })
+            }
+        }
+        menu.addItem(ActionItem(title: String(localized: "Play Next"), symbol: "text.insert") { playback.addToQueue(tracks, next: true) })
+        menu.addItem(ActionItem(title: String(localized: "Add to Queue"), symbol: "text.append") { playback.addToQueue(tracks, next: false) })
+        if tracks.count == 1, let track = tracks.first {
             menu.addItem(.separator())
             menu.addItem(ActionItem(title: String(localized: "Show in Finder"), symbol: "folder") {
                 NSWorkspace.shared.activateFileViewerSelecting([track.url])
             })
+        }
+        if let getInfo {
+            menu.addItem(ActionItem(title: String(localized: "Get Info"), symbol: "info.circle", invoke: getInfo))
         }
         return menu
     }

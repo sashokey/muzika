@@ -7,6 +7,7 @@ enum ArchitectureCheck {
         try checkQueue()
         try checkLibraryIndex()
         try checkAppState()
+        checkArtistsArrangement()
         print("Architecture checks passed")
     }
 
@@ -156,6 +157,27 @@ enum ArchitectureCheck {
         state.navigate(.songs)
         state.back()
         require(state.route == .home, "Back restores the initial route")
+    }
+
+    @MainActor
+    private static func checkArtistsArrangement() {
+        let defaults = MemoryDefaults()
+        let preferences = Preferences(defaults: defaults)
+        let key = "library.artistsArrangement"
+        require(preferences.artistsArrangement == .title, "Fresh Artists sort defaults to Title")
+
+        let choices: [(GroupArrangement, String)] = [
+            (.recentlyAdded, "recentlyAdded"),
+            (.trackCount, "trackCount"),
+            (.title, "title")
+        ]
+        for (choice, storedValue) in choices {
+            preferences.artistsArrangement = choice
+            require(defaults.string(forKey: key) == storedValue, "Artists sort stores the stable value")
+            require(Preferences(defaults: defaults).artistsArrangement == choice, "New preferences restore Artists sort")
+        }
+        defaults.set("unknown", forKey: key)
+        require(Preferences(defaults: defaults).artistsArrangement == .title, "Invalid Artists sort falls back to Title")
     }
 
     static func track(_ name: String, temporary: Bool = false) -> AudioTrack {

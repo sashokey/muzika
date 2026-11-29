@@ -51,6 +51,20 @@ struct HomeShuffleButton: View {
     }
 }
 
+@MainActor
+private enum ShuffleGlowMotion {
+    static let framesPerSecond = 20
+    static let cycle = 7
+    static let displacement = CGPoint(x: 48, y: -14)
+    static let steps = framesPerSecond * cycle
+    static let keyTimes = (0...steps).map { NSNumber(value: Double($0) / Double(steps)) }
+    static let offsets = (0..<steps).map { step in
+        let phase = 2 * Double.pi * Double(step) / Double(steps)
+        let shift = sin(phase) / 2
+        return NSValue(point: CGPoint(x: displacement.x * shift, y: displacement.y * shift))
+    }
+}
+
 private struct ShuffleGlow: NSViewRepresentable {
     let animates: Bool
 
@@ -61,16 +75,6 @@ private struct ShuffleGlow: NSViewRepresentable {
     }
 
     final class GlowView: NSView {
-        private static let framesPerSecond = 20
-        private static let cycle = 12
-        private static let displacement = CGPoint(x: 13, y: -5)
-        private static let steps = framesPerSecond * cycle
-        private static let keyTimes = (0...steps).map { NSNumber(value: Double($0) / Double(steps)) }
-        private static let offsets = (0..<steps).map { step in
-            let phase = 2 * Double.pi * Double(step) / Double(steps)
-            let shift = (1 - cos(phase)) / 2
-            return NSValue(point: CGPoint(x: displacement.x * shift, y: displacement.y * shift))
-        }
         private static let texture: CGImage? = {
             guard let url = Bundle.main.url(forResource: "ShuffleGlow", withExtension: "png") else { return nil }
             guard let image = NSImage(contentsOf: url)?.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
@@ -108,7 +112,9 @@ private struct ShuffleGlow: NSViewRepresentable {
             CATransaction.setDisableActions(true)
             glow.bounds = CGRect(x: 0, y: 0, width: span * 300 / 320, height: bounds.height * 112 / 144)
             glow.position = CGPoint(x: bounds.midX, y: bounds.midY)
-            layer?.masksToBounds = shuffleGlowNeedsClipping(frame: glow.frame, movingBy: Self.displacement, inside: bounds)
+            let motion = ShuffleGlowMotion.displacement
+            let start = glow.frame.offsetBy(dx: -motion.x / 2, dy: -motion.y / 2)
+            layer?.masksToBounds = shuffleGlowNeedsClipping(frame: start, movingBy: motion, inside: bounds)
             CATransaction.commit()
         }
 
@@ -130,12 +136,12 @@ private struct ShuffleGlow: NSViewRepresentable {
             }
             guard glow.animation(forKey: "drift") == nil else { return }
             let drift = CAKeyframeAnimation(keyPath: "position")
-            drift.values = Self.offsets
-            drift.keyTimes = Self.keyTimes
+            drift.values = ShuffleGlowMotion.offsets
+            drift.keyTimes = ShuffleGlowMotion.keyTimes
             drift.calculationMode = .discrete
             drift.isAdditive = true
-            drift.duration = Double(Self.cycle)
-            let rate = Float(Self.framesPerSecond)
+            drift.duration = Double(ShuffleGlowMotion.cycle)
+            let rate = Float(ShuffleGlowMotion.framesPerSecond)
             drift.preferredFrameRateRange = CAFrameRateRange(minimum: 15, maximum: rate, preferred: rate)
             drift.repeatCount = .infinity
             glow.add(drift, forKey: "drift")

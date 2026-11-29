@@ -75,8 +75,9 @@ struct BrowseSongGrid: View {
     let library: LibraryStore
     let tracks: [AudioTrack]
     let playback: PlaybackController
-    var displayAlbum = false
     var limit: Int? = nil
+    var rows: GroupGridRows = .multiple
+    var playbackOnly = false
     var showsPlaybackEffects = false
     var beforePlay: (AudioTrack) -> Void = { _ in }
 
@@ -84,45 +85,26 @@ struct BrowseSongGrid: View {
     @State private var details: AudioTrack?
 
     var body: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 116, maximum: 180), spacing: 15)], alignment: .leading, spacing: 18) {
-            ForEach(tracks.prefix(limit ?? tracks.count)) { track in
-                Button {
-                    beforePlay(track)
-                    if preferences?.songTap == .details {
-                        details = track
-                    } else {
-                        playback.play(track, in: tracks)
-                    }
-                } label: {
-                    VStack(alignment: .leading, spacing: 4) {
-                        BrowseArtwork(library: library, track: track, pixelSize: 250)
-                        Text(displayAlbum && !track.album.isEmpty ? track.album : track.title)
-                            .fontWeight(.medium)
-                            .lineLimit(1)
-                        Text(artistDisplayName(track.artist))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .buttonPointer()
-                .modifier(ArtworkPlaybackModifier(
-                    library: library, target: .track(track, queue: tracks), playback: playback,
-                    layout: .grid, effectsTrack: showsPlaybackEffects ? track : nil, beforePlay: beforePlay,
-                    cardHoverOutset: BrowseArtwork.cardHoverOutset
-                ))
-                .contextMenu {
-                    PlayTracksMenu(tracks: [track], playback: playback)
-                    Button("Get Info", systemImage: "info.circle") {
-                        beforePlay(track)
-                        details = track
-                    }
-                }
-            }
-        }
+        let primaryAction: ((AudioTrack) -> Void)? = playbackOnly ? nil : { select($0) }
+        let actions = BrowseGridTrackActions(select: primaryAction, getInfo: showDetails, beforePlay: beforePlay)
+        BrowseGroupGrid(
+            tracks: tracks, library: library, playback: playback, actions: actions,
+            limit: limit, rows: rows, showsPlaybackEffects: showsPlaybackEffects
+        )
         .sheet(item: $details) { TrackInfoView(library: library, track: $0) }
+    }
+
+    private func select(_ track: AudioTrack) {
+        if preferences?.songTap == .details {
+            showDetails(track)
+        } else {
+            beforePlay(track)
+            playback.play(track, in: tracks)
+        }
+    }
+
+    private func showDetails(_ track: AudioTrack) {
+        beforePlay(track)
+        details = track
     }
 }

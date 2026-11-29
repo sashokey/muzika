@@ -45,7 +45,7 @@ struct PlayerCapsule: View {
             .padding(.horizontal, 13)
             .padding(.vertical, 5.5)
             .frame(maxWidth: 760)
-            .glassEffect(.regular.interactive(), in: .capsule)
+            .glassEffect(.regular, in: .capsule)
             .onChange(of: state.playback.currentEntryID) { _, _ in editingTime = nil }
         }
     }

@@ -3,13 +3,11 @@ import QuartzCore
 import SwiftUI
 
 extension View {
-    func trackTableScrollEdge(enabled: Bool = true, usesUniformRows: Bool = false) -> some View {
+    func trackTableScrollEdge(underGlassHeader: Bool = true) -> some View {
         background {
-            if enabled {
-                BrowseNativeScrollEdge(usesUniformRows: usesUniformRows)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-            }
+            BrowseNativeScrollEdge(underGlassHeader: underGlassHeader)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
         }
     }
 
@@ -25,7 +23,7 @@ extension View {
 }
 
 private struct BrowseNativeScrollEdge: NSViewRepresentable {
-    var usesUniformRows = false
+    var underGlassHeader = false
     var hidesTitlebarBackdrop = false
 
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -36,33 +34,38 @@ private struct BrowseNativeScrollEdge: NSViewRepresentable {
 
     func updateNSView(_ view: Anchor, context: Context) {
         view.hidesTitlebarBackdrop = hidesTitlebarBackdrop
-        view.enabled = !reduceTransparency
-        view.useUniformRows = usesUniformRows && dynamicTypeSize == .large && controlSize == .regular
+        view.masksTableBackdrop = underGlassHeader && !reduceTransparency
+        view.useUniformRows = dynamicTypeSize == .large && controlSize == .regular
         view.updateMasks()
     }
 
     static func dismantleNSView(_ view: Anchor, coordinator: ()) {
-        view.restoreMasks()
+        view.dismantle()
     }
 
     final class Anchor: NSView {
-        var enabled = true
+        var masksTableBackdrop = false
         var useUniformRows = false
         var hidesTitlebarBackdrop = false
         private weak var scroll: NSScrollView?
         private var masks: [ObjectIdentifier: RectangularLayerMask] = [:]
-        private weak var sizedTable: NSTableView?
-        private var originalRowHeight: CGFloat?
-        private var uniformRowHeight: CGFloat?
-        private var rowSizingPending = false
+        private weak var rowSizingTable: NSTableView?
+        private var rowHeightOverride: (original: CGFloat, uniform: CGFloat)?
+        private var rowSizingTask: Task<Void, Never>?
+        private var isDismantled = false
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             if window == nil {
-                restoreMasks()
-                forgetRowSizing()
+                releaseScroll()
             }
             else { Task { @MainActor [weak self] in self?.updateMasks() } }
+        }
+
+        override func viewDidMoveToSuperview() {
+            super.viewDidMoveToSuperview()
+            releaseScroll()
+            if !isDismantled, superview != nil { needsLayout = true }
         }
 
         override func layout() {
@@ -70,15 +73,18 @@ private struct BrowseNativeScrollEdge: NSViewRepresentable {
             updateMasks()
         }
 
+        func dismantle() {
+            isDismantled = true
+            releaseScroll()
+        }
+
         func updateMasks() {
-            guard let window, !bounds.isEmpty else {
-                restoreMasks()
-                forgetRowSizing()
+            guard !isDismantled, let window, !bounds.isEmpty else {
+                releaseScroll()
                 return
             }
             if scroll?.window !== window {
-                restoreMasks()
-                forgetRowSizing()
+                releaseScroll()
                 let region = convert(bounds, to: nil)
                 var ancestor = superview
                 while let view = ancestor, scroll == nil {
@@ -88,12 +94,16 @@ private struct BrowseNativeScrollEdge: NSViewRepresentable {
             }
             guard let scroll else { return }
             if hidesTitlebarBackdrop {
+                setRowSizingTable(nil)
                 updateMasks(in: scroll, retaining: nil, titlebarBottom: window.contentLayoutRect.maxY)
                 return
             }
-            guard let table = scroll.documentView as? NSTableView else { return }
+            guard let table = scroll.documentView as? NSTableView else {
+                releaseScroll()
+                return
+            }
             updateRowSizing(for: table)
-            guard enabled, let header = table.headerView, header.window === window else {
+            guard masksTableBackdrop, let header = table.headerView, header.window === window else {
                 for mask in masks.values { mask.restore() }
                 masks.removeAll()
                 return
@@ -102,7 +112,7 @@ private struct BrowseNativeScrollEdge: NSViewRepresentable {
             let top = header.convert(header.bounds, to: nil).maxY + BrowseLayout.headerSpacing
             let band = CGRect(x: frame.minX, y: frame.minY, width: frame.width, height: top - frame.minY)
             guard !band.isEmpty, band.maxY < frame.maxY else {
-                restoreMasks()
+                releaseScroll()
                 return
             }
             updateMasks(in: scroll, retaining: band)
@@ -132,69 +142,68 @@ private struct BrowseNativeScrollEdge: NSViewRepresentable {
             }
         }
 
-        func restoreMasks() {
+        private func releaseScroll() {
+            scroll = nil
             for mask in masks.values { mask.restore() }
             masks.removeAll()
-            scroll = nil
+            setRowSizingTable(nil)
         }
 
-
         private func updateRowSizing(for table: NSTableView) {
-            if sizedTable !== table { forgetRowSizing() }
+            setRowSizingTable(table)
             if useUniformRows {
-                if let uniformRowHeight, !table.usesAutomaticRowHeights, table.rowHeight == uniformRowHeight { return }
-                guard table.usesAutomaticRowHeights || sizedTable === table else { return }
-            } else if sizedTable !== table {
+                guard rowHeightOverride == nil, table.usesAutomaticRowHeights, table.numberOfRows >= 2 else { return }
+            } else if rowHeightOverride == nil {
                 return
             }
-            guard !rowSizingPending else { return }
-            rowSizingPending = true
-            Task { @MainActor [weak self, weak table] in
-                guard let self else { return }
-                self.rowSizingPending = false
-                guard let table, self.window != nil, self.scroll?.documentView === table else { return }
+            guard rowSizingTask == nil else { return }
+            rowSizingTask = Task { @MainActor [weak self, weak table] in
+                guard !Task.isCancelled, let self else { return }
+                self.rowSizingTask = nil
+                guard let table, let window = self.window, !self.bounds.isEmpty,
+                      self.scroll?.window === window, self.scroll?.documentView === table else { return }
                 if self.useUniformRows { self.fixRowHeight(in: table) }
-                else { self.restoreRowSizing() }
+                else { self.restoreRowSizing(in: table) }
             }
         }
 
         private func fixRowHeight(in table: NSTableView) {
-            let height: CGFloat
-            if sizedTable === table, let uniformRowHeight {
-                height = uniformRowHeight
-            } else {
-                var lower = CGFloat.infinity
-                var upper = CGFloat.zero
-                var count = 0
-                table.enumerateAvailableRowViews { row, _ in
-                    let height = row.frame.height
-                    guard height > 0 else { return }
-                    lower = min(lower, height)
-                    upper = max(upper, height)
-                    count += 1
-                }
-                guard count >= 2, upper - lower < 0.5, lower > table.intercellSpacing.height else { return }
-                height = lower - table.intercellSpacing.height
-                originalRowHeight = table.rowHeight
-                uniformRowHeight = height
-                sizedTable = table
+            guard rowHeightOverride == nil, table.usesAutomaticRowHeights else { return }
+            var lower = CGFloat.infinity
+            var upper = CGFloat.zero
+            var count = 0
+            table.enumerateAvailableRowViews { row, _ in
+                let height = row.frame.height
+                guard height > 0 else { return }
+                lower = min(lower, height)
+                upper = max(upper, height)
+                count += 1
             }
-            if table.rowHeight != height { table.rowHeight = height }
-            if table.usesAutomaticRowHeights { table.usesAutomaticRowHeights = false }
+            guard count >= 2, upper - lower < 0.5, lower > table.intercellSpacing.height else { return }
+            let height = lower - table.intercellSpacing.height
+            let originalHeight = table.rowHeight
+            if originalHeight != height { table.rowHeight = height }
+            rowHeightOverride = (original: originalHeight, uniform: table.rowHeight)
+            table.usesAutomaticRowHeights = false
         }
 
-        private func restoreRowSizing() {
-            if let table = sizedTable, let originalRowHeight, table.rowHeight == uniformRowHeight {
-                table.rowHeight = originalRowHeight
-                table.usesAutomaticRowHeights = true
-            }
-            forgetRowSizing()
+        private func setRowSizingTable(_ table: NSTableView?) {
+            if let table, rowSizingTable === table { return }
+            let previousTable = rowSizingTable
+            rowSizingTable = table
+            rowSizingTask?.cancel()
+            rowSizingTask = nil
+            restoreRowSizing(in: previousTable)
         }
 
-        private func forgetRowSizing() {
-            sizedTable = nil
-            originalRowHeight = nil
-            uniformRowHeight = nil
+        private func restoreRowSizing(in table: NSTableView?) {
+            guard let height = rowHeightOverride else { return }
+            rowHeightOverride = nil
+            guard let table, !table.usesAutomaticRowHeights else { return }
+            if table.rowHeight == height.uniform, height.original != height.uniform {
+                table.rowHeight = height.original
+            }
+            table.usesAutomaticRowHeights = true
         }
 
         private func findScroll(in view: NSView, region: CGRect) -> NSScrollView? {

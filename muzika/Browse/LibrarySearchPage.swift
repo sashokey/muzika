@@ -22,6 +22,8 @@ enum BrowseSearchScope: String, CaseIterable, Identifiable {
 
 @MainActor
 struct LibrarySearchPage: View {
+    private static let contentInset: CGFloat = 26
+
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Binding var query: String
     @Binding var scope: BrowseSearchScope
@@ -104,7 +106,7 @@ struct LibrarySearchPage: View {
                 searchResults
             }
         }
-        .padding(.horizontal, 26)
+        .padding(.horizontal, Self.contentInset)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: resultsAsGrid)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: scope)
         .onAppear { focused = true }
@@ -141,7 +143,7 @@ struct LibrarySearchPage: View {
             .padding(.top, 22)
         } else {
             HStack {
-                Text("Recent Searches").font(.title2.bold())
+                sectionHeading("Recent Searches")
                 Spacer()
                 Button("Clear") {
                     recentData = Data()
@@ -170,9 +172,7 @@ struct LibrarySearchPage: View {
                 Divider()
             }
             if !destinations.isEmpty {
-                Text("Recently Opened")
-                    .font(.headline)
-                    .accessibilityAddTraits(.isHeader)
+                sectionHeading("Recently Opened")
                     .padding(.top, 14)
                 ForEach(destinations, id: \.self) { item in
                     Button {
@@ -194,6 +194,12 @@ struct LibrarySearchPage: View {
                 }
             }
         }
+    }
+
+    private func sectionHeading(_ title: LocalizedStringResource) -> some View {
+        Text(title)
+            .font(.title2.bold())
+            .accessibilityAddTraits(.isHeader)
     }
 
     private var searchResults: some View {
@@ -267,12 +273,14 @@ struct LibrarySearchPage: View {
             .browseHoverGutter([.horizontal, .top])
         } else {
             BrowseTrackTable(library: library, tracks: songs, playback: playback, navigate: open, beforePlay: recordSong)
+                .trackTableScrollEdge(underGlassHeader: false)
+                .padding(.horizontal, -Self.contentInset)
         }
     }
 
     private func resultHeading(_ destination: BrowseSearchScope, overflow: Bool) -> some View {
         HStack {
-            Text(destination.displayTitle).font(.title2.bold()).accessibilityAddTraits(.isHeader)
+            sectionHeading(destination.displayTitle)
             Spacer()
             if overflow {
                 Button("See All") {

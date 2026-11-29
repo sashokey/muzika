@@ -1,6 +1,6 @@
 {
-  "version": "v21",
+  "version": "v22",
   "draft": false,
   "prerelease": false,
-  "notes": "- Reorganized playback queue rules, session restoration, and library index storage.\n- Separated library search, listening history, Up Next, and native window handling. Existing layouts, controls, and saved data formats are preserved.\n- Simplified how playback finds the next track and added regression checks for queue and library compatibility.\n\nRequires macOS 27 or later on Apple silicon. The app archive is ad-hoc signed."
+  "notes": "- Unify Home, Recently Added, Albums and Listening History cards. Home fills the available width, and Recently Played starts playback from its Play control.\n- Use the same track table and artwork playback controls across library and search pages. Align section headings, spacing, and track counts.\n- Use native macOS menus for Sort, Filters and Folder Order. Preserve the Artists sort choice and keep navigation responsive while the library loads.\n- Keep the mini-player size fixed during interactions, including seeking.\n\nRequires macOS 27 or later on Apple silicon. The app archive is ad-hoc signed."
 }

@@ -10,15 +10,34 @@ struct HomeArtworkPlaybackState {
 
 enum ArtworkPlaybackTarget {
     case track(AudioTrack, queue: [AudioTrack])
+    case gridTrack(AudioTrack, queue: () -> [AudioTrack])
     case group([AudioTrack])
 
     func contains(_ track: AudioTrack?) -> Bool {
         guard let track else { return false }
         switch self {
-        case .track(let song, _):
+        case .track(let song, _), .gridTrack(let song, _):
             return song.id == track.id
         case .group(let tracks):
             return tracks.contains { $0.id == track.id }
+        }
+    }
+
+    @MainActor
+    func playOrPause(using playback: PlaybackController, beforePlay: (AudioTrack) -> Void) {
+        if contains(playback.current) {
+            playback.togglePlayback()
+            return
+        }
+        switch self {
+        case .track(let track, let queue):
+            beforePlay(track)
+            playback.play(track, in: queue)
+        case .gridTrack(let track, let queue):
+            beforePlay(track)
+            playback.play(track, in: queue())
+        case .group(let tracks):
+            playback.play(tracks, shuffled: false)
         }
     }
 }
@@ -30,6 +49,7 @@ enum ArtworkPlaybackLayout {
 
     static let songArtworkSize: CGFloat = 22
     static let songArtworkGap: CGFloat = 7
+    static let songArtworkCornerRadius: CGFloat = 2
 
     var artworkSize: CGFloat? {
         switch self {
@@ -47,8 +67,13 @@ enum ArtworkPlaybackLayout {
         }
     }
 
-    var hitWidth: CGFloat { buttonSize + (self == .song ? Self.songArtworkGap : 0) }
-    var artworkWidth: CGFloat? { self == .song ? hitWidth : artworkSize }
+    var buttonCornerRadius: CGFloat? {
+        switch self {
+        case .grid: nil
+        case .row: 5
+        case .song: Self.songArtworkCornerRadius
+        }
+    }
 
     var symbolSize: CGFloat {
         switch self {
@@ -58,9 +83,49 @@ enum ArtworkPlaybackLayout {
         }
     }
 
+    var spectrumSize: CGFloat { self == .row ? 16 : 22 }
+    var spectrumInset: CGFloat { self == .row ? 2 : 6 }
+
     func buttonFrame(in artwork: CGRect) -> CGRect {
         CGRect(x: artwork.midX - buttonSize / 2, y: artwork.midY - buttonSize / 2,
                width: buttonSize, height: buttonSize)
+    }
+
+    func containsButton(at point: CGPoint, in artwork: CGRect) -> Bool {
+        let frame = buttonFrame(in: artwork)
+        guard buttonCornerRadius == nil else { return frame.contains(point) }
+        let dx = point.x - frame.midX
+        let dy = point.y - frame.midY
+        let radius = frame.width / 2
+        return dx * dx + dy * dy <= radius * radius
+    }
+}
+
+struct ArtworkPlaybackEffectVisibility: Equatable {
+    let wave: Bool
+    let spectrum: Bool
+
+    static let hidden = Self(wave: false, spectrum: false)
+
+    private init(wave: Bool, spectrum: Bool) {
+        self.wave = wave
+        self.spectrum = spectrum
+    }
+
+    init(artwork: CGRect, viewport: CGRect, rightToLeft: Bool) {
+        let layout = ArtworkPlaybackLayout.grid
+        let inset = layout.spectrumInset
+        let size = layout.spectrumSize
+        let badgeX = rightToLeft ? artwork.minX + inset : artwork.maxX - inset - size
+        let badge = CGRect(x: badgeX, y: artwork.maxY - inset - size, width: size, height: size)
+        wave = Self.visibleFraction(of: artwork, in: viewport) >= 0.2
+        spectrum = Self.visibleFraction(of: badge, in: viewport) >= 0.4
+    }
+
+    private static func visibleFraction(of frame: CGRect, in viewport: CGRect) -> CGFloat {
+        let intersection = frame.intersection(viewport)
+        guard !frame.isEmpty, !intersection.isEmpty else { return 0 }
+        return (intersection.width * intersection.height) / (frame.width * frame.height)
     }
 }
 
@@ -75,8 +140,12 @@ struct ArtworkPlaybackModifier: ViewModifier {
     let cardHoverOutset: CGSize?
     var hoverOverride: Bool?
     var buttonHoverOverride: Bool?
+    var gridArtworkHover = false
+    var showsButton = true
+    var effectsVisibilityOverride: ArtworkPlaybackEffectVisibility?
 
     @State private var cardHovered = false
+    @State private var artworkHovered = false
 
     @Environment(\.libraryPlaybackEffectsVisible) private var effectsVisible
 
@@ -111,13 +180,13 @@ struct ArtworkPlaybackModifier: ViewModifier {
                     let artwork = ArtworkPlaybackControl(
                         library: library, effectsTrack: effectsTrack, playback: playback, state: state,
                         title: title, layout: layout,
-                        hoverOverride: layout == .grid ? hovered : buttonHoverOverride, action: playOrPause
+                        hoverOverride: controlHover(cardHovered: hovered), showsButton: showsButton,
+                        effectsVisibilityOverride: effectsVisibilityOverride, action: playOrPause
                     )
-                    if let width = layout.artworkWidth, let height = layout.artworkSize {
-                        artwork.frame(width: width, height: height)
+                    if let size = layout.artworkSize {
+                        artwork.frame(width: size, height: size)
                     } else {
-                        artwork
-                            .aspectRatio(1, contentMode: .fit)
+                        gridArtwork(artwork)
                             .frame(maxHeight: .infinity, alignment: .top)
                     }
                 }
@@ -127,18 +196,23 @@ struct ArtworkPlaybackModifier: ViewModifier {
         }
     }
 
+    @ViewBuilder
+    private func gridArtwork(_ artwork: ArtworkPlaybackControl) -> some View {
+        let square = artwork.aspectRatio(1, contentMode: .fit)
+        if gridArtworkHover && hoverOverride == nil {
+            square.stableHover { artworkHovered = $0 }
+        } else {
+            square
+        }
+    }
+
+    private func controlHover(cardHovered: Bool) -> Bool? {
+        if layout != .grid || buttonHoverOverride != nil { return buttonHoverOverride }
+        return gridArtworkHover ? artworkHovered : cardHovered
+    }
+
     private func playOrPause() {
-        if target.contains(playback.current) {
-            playback.togglePlayback()
-            return
-        }
-        switch target {
-        case .track(let track, let queue):
-            beforePlay(track)
-            playback.play(track, in: queue)
-        case .group(let tracks):
-            playback.play(tracks, shuffled: false)
-        }
+        target.playOrPause(using: playback, beforePlay: beforePlay)
     }
 }
 
@@ -151,6 +225,8 @@ private struct ArtworkPlaybackControl: View {
     let title: LocalizedStringResource
     let layout: ArtworkPlaybackLayout
     let hoverOverride: Bool?
+    let showsButton: Bool
+    let effectsVisibilityOverride: ArtworkPlaybackEffectVisibility?
     let action: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -159,11 +235,20 @@ private struct ArtworkPlaybackControl: View {
     @State private var palette = WavePalette.defaultPalette
     @FocusState private var focused: Bool
 
+    @ViewBuilder
     var body: some View {
+        if effectsTrack != nil && effectsVisibilityOverride == nil {
+            controls.onScrollVisibilityChange(threshold: 0.2) { visible = $0 }
+        } else {
+            controls
+        }
+    }
+
+    private var controls: some View {
         let showsControl = (hoverOverride ?? buttonHovered) || focused
-        ZStack(alignment: .center) {
+        return ZStack(alignment: .center) {
             Color.clear.allowsHitTesting(false)
-            if let track = effectsTrack, state.isCurrent, visible, !reduceMotion {
+            if let track = effectsTrack, state.isCurrent, effectsVisibilityOverride?.wave ?? visible, !reduceMotion {
                 WaveBackground(
                     palette: palette, activity: state.showsPlaying ? .playing : .paused, playback: playback,
                     framesPerSecond: WaveClock.artworkFramesPerSecond
@@ -183,14 +268,16 @@ private struct ArtworkPlaybackControl: View {
             if layout == .song, state.isCurrent, !showsControl {
                 ArtworkSpectrumBadge(playback: playback, diameter: layout.buttonSize, style: .songs)
                     .frame(maxWidth: .infinity, alignment: .leading)
-            } else if effectsTrack != nil, state.showsPlaying, !showsControl {
-                ArtworkSpectrumBadge(playback: playback, diameter: layout == .row ? 16 : 22)
-                    .padding(layout == .row ? 2 : 6)
+            } else if effectsTrack != nil, effectsVisibilityOverride?.spectrum ?? true, state.showsPlaying, !showsControl {
+                ArtworkSpectrumBadge(playback: playback, diameter: layout.spectrumSize,
+                                     scrollVisibilityOverride: effectsVisibilityOverride?.spectrum)
+                    .padding(layout.spectrumInset)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
             }
-            playbackButton(showsControl: showsControl)
+            if showsButton {
+                playbackButton(showsControl: showsControl)
+            }
         }
-        .onScrollVisibilityChange(threshold: 0.2) { visible = $0 }
         .animation(reduceMotion ? nil : GlassHoverMotion.appearance, value: showsControl)
     }
 
@@ -198,23 +285,25 @@ private struct ArtworkPlaybackControl: View {
     private func playbackButton(showsControl: Bool) -> some View {
         let size = layout.buttonSize
         let button = Button(action: action) {
-            let surface = Group {
+            Group {
                 if showsControl {
-                    CenteredControlSymbol(name: state.symbol, size: CGSize(width: size, height: size),
-                                          pointSize: layout.symbolSize)
+                    let glass = Glass.regular.interactive()
+                    let symbol = CenteredControlSymbol(name: state.symbol, size: CGSize(width: size, height: size),
+                                                       pointSize: layout.symbolSize)
+                    if let radius = layout.buttonCornerRadius {
+                        let outline = RoundedRectangle(cornerRadius: radius)
+                        symbol.glassEffect(glass, in: outline)
+                            .clipShape(outline)
+                            .contentShape(Rectangle())
+                    } else {
+                        symbol.glassEffect(glass, in: Circle())
+                            .contentShape(Circle())
+                    }
                 } else {
                     Color.clear.frame(width: size, height: size)
                 }
             }
-            .glassEffect(showsControl ? .regular.interactive() : .identity, in: Circle())
             .scaleEffect(reduceMotion || showsControl ? 1 : GlassHoverMotion.initialScale)
-            if layout == .grid {
-                surface.contentShape(Circle())
-            } else {
-                surface
-                    .frame(width: layout.hitWidth, height: size, alignment: .leading)
-                    .contentShape(Rectangle())
-            }
         }
         .buttonStyle(.plain)
         .buttonPointer(when: showsControl)

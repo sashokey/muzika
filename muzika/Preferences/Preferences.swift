@@ -225,6 +225,7 @@ enum CoverStyle: String, CaseIterable, Identifiable {
 @MainActor
 @Observable
 final class Preferences {
+    private static let artistsArrangementKey = "library.artistsArrangement"
     @ObservationIgnored private let defaults: UserDefaults
 
     var heroAnimations: Bool {
@@ -275,6 +276,9 @@ final class Preferences {
     var defaultView: LibraryDefaultView {
         didSet { defaults.set(defaultView.rawValue, forKey: "library.defaultView") }
     }
+    var artistsArrangement: GroupArrangement {
+        didSet { defaults.set(artistsArrangement.rawValue, forKey: Self.artistsArrangementKey) }
+    }
     var audioQuality: QualityDisplay {
         didSet { defaults.set(audioQuality.rawValue, forKey: "library.audioQuality") }
     }
@@ -311,6 +315,7 @@ final class Preferences {
         automaticallyScrollsUntimedLyrics = defaults.object(forKey: "lyrics.autoScrollUntimed") as? Bool ?? true
         lyricsOffset = defaults.object(forKey: "lyrics.offset") as? Double ?? 0
         defaultView = LibraryDefaultView(rawValue: defaults.string(forKey: "library.defaultView") ?? "") ?? .lastUsed
+        artistsArrangement = GroupArrangement(rawValue: defaults.string(forKey: Self.artistsArrangementKey) ?? "") ?? .title
         audioQuality = QualityDisplay(rawValue: defaults.string(forKey: "library.audioQuality") ?? "") ?? .fileFormat
         songTap = SongTap(rawValue: defaults.string(forKey: "library.songTap") ?? "") ?? .play
         autoScan = AutoScan(rawValue: defaults.string(forKey: "library.autoScan") ?? "") ?? .off

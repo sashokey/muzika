@@ -492,9 +492,14 @@ struct BrowseArtwork: View {
 
 enum BrowseLayout {
     static let headerSpacing: CGFloat = 12
+    static let headerActionSpacing: CGFloat = 12
     static let sidebarWidth: CGFloat = 209
     static let dividerWidth: CGFloat = 1
     static var detailLeadingInset: CGFloat { sidebarWidth + dividerWidth }
+
+    static func entryTopPadding(rowPadding: CGFloat) -> CGFloat {
+        headerSpacing - rowPadding
+    }
 }
 
 struct BrowseHeading<Actions: View>: View {

@@ -116,7 +116,6 @@ private struct LibraryPages<Settings: View>: View {
     @ViewBuilder let settings: () -> Settings
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(Preferences.self) private var preferences: Preferences?
     @State private var searchQuery = ""
     @State private var searchScope = BrowseSearchScope.all
     @State private var lyricIndex = BrowseLyricsIndex()
@@ -131,17 +130,17 @@ private struct LibraryPages<Settings: View>: View {
         let requiresData = needsBrowseSnapshot
         let snapshot = requiresData ? groupIndex.snapshot(for: revision) : nil
         ZStack {
-            Group {
-                if requiresData && snapshot == nil {
-                    ProgressView()
-                        .controlSize(.small)
-                } else {
-                    page(snapshot)
-                }
+            if requiresData && snapshot == nil {
+                ProgressView()
+                    .controlSize(.small)
+                    .transition(.identity)
+            } else {
+                page(snapshot)
+                    .id(route)
+                    .transition(.asymmetric(insertion: .opacity, removal: .identity))
             }
-            .id(route)
-            .transition(.opacity)
         }
+        .animation(pageEntryAnimation(reduceMotion: reduceMotion), value: route)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .overlay(alignment: .top) {
             if titlebarInset > 0, !usesGlassHeader(snapshot) {
@@ -153,10 +152,19 @@ private struct LibraryPages<Settings: View>: View {
                 .accessibilityHidden(true)
             }
         }
-        .animation(!reduceMotion && preferences?.heroAnimations != false ? .easeInOut(duration: 0.14) : nil, value: route)
         .onChange(of: route) { _, _ in onRouteChange?() }
         .task(id: revision) {
             await groupIndex.prepare(library, revision: revision)
+        }
+    }
+
+    private func pageEntryAnimation(reduceMotion: Bool) -> Animation? {
+        guard !reduceMotion else { return nil }
+        switch route {
+        case .home, .recentlyAdded, .search:
+            return state.preferences.heroAnimations ? .easeInOut(duration: 0.14) : nil
+        default:
+            return nil
         }
     }
 
@@ -215,8 +223,7 @@ private struct LibraryPages<Settings: View>: View {
         case .songs:
             TrackBrowserPage(
                 title: route.title, tracks: snapshot?.songs ?? [], library: library, playback: playback,
-                presorted: .title, glassHeader: true, highlightsCellsOnHover: false,
-                usesUniformRows: true, usesSongsArtwork: true, navigate: state.navigate
+                presorted: .title, navigate: state.navigate
             )
         case .folders, .folder:
             FolderBrowserPage(
@@ -226,7 +233,8 @@ private struct LibraryPages<Settings: View>: View {
         case .artist, .album, .genre:
             if let snapshot, let group = snapshot.group(for: route) {
                 TrackBrowserPage(
-                    title: group.title, subtitle: group.subtitle, artwork: group.artworkTrack,
+                    title: group.title, albumArtistCredit: route.sidebarRoute == .albums ? group.subtitle : nil,
+                    artwork: group.artworkTrack,
                     tracks: group.tracks, library: library, playback: playback,
                     order: route.sidebarRoute == .albums ? .trackNumber : .title,
                     back: state.back, relatedAlbums: relatedAlbums(for: group, in: snapshot),
@@ -245,7 +253,10 @@ private struct LibraryPages<Settings: View>: View {
     }
 
     private func groupPage(_ groups: [BrowseGroup]) -> some View {
-        GroupBrowserPage(route: route, groups: groups, library: library, playback: playback, navigate: state.navigate)
+        GroupBrowserPage(
+            route: route, groups: groups, library: library, playback: playback,
+            preferences: state.preferences, navigate: state.navigate
+        )
     }
 
     private func relatedAlbums(for group: BrowseGroup, in snapshot: LibraryBrowseSnapshot) -> [BrowseGroup] {
@@ -316,7 +327,7 @@ private struct RecentlyAddedPage: View {
                     )
                 }
             }
-            .padding(.top, BrowseLayout.headerSpacing - (query.isEmpty ? Self.shortcutVerticalPadding : 0))
+            .padding(.top, BrowseLayout.entryTopPadding(rowPadding: query.isEmpty ? Self.shortcutVerticalPadding : 0))
             .padding(.horizontal, 26)
             .padding(.bottom, 24)
         }
@@ -385,6 +396,7 @@ struct GroupBrowserPage: View {
     let groups: [BrowseGroup]
     let library: LibraryStore
     let playback: PlaybackController
+    let preferences: Preferences
     let navigate: (LibraryRoute) -> Void
 
     @State private var query = ""
@@ -411,7 +423,7 @@ struct GroupBrowserPage: View {
                             )
                         }
                     }
-                    .padding(.top, BrowseLayout.headerSpacing - (route == .albums ? 0 : BrowseGroupList.rowVerticalPadding))
+                    .padding(.top, BrowseLayout.entryTopPadding(rowPadding: route == .albums ? 0 : BrowseGroupList.rowVerticalPadding))
                     .padding(.horizontal, 26)
                     .padding(.bottom, 22)
                 }
@@ -428,18 +440,21 @@ struct GroupBrowserPage: View {
     }
 
     private var headerMenus: [BrowseHeaderMenu] {
-        let sort = BrowseHeaderMenu(id: .sort, title: "Sort", symbol: "arrow.up.arrow.down", entries:
-            BrowseHeaderMenuEntry.choices(GroupArrangement.allCases, selection: $arrangement) { Text($0.displayTitle) }
-        )
+        let sort = BrowseHeaderMenu(id: .sort, title: "Sort", symbol: "arrow.up.arrow.down", entries: [
+            .choices(GroupArrangement.allCases, selection: arrangementSelection) { Text($0.displayTitle) }
+        ])
         guard route == .albums else { return [sort] }
         let filters = BrowseHeaderMenu(id: .filters, title: "Filters", symbol: "line.3.horizontal.decrease", entries: [
-            .submenu("Album Completeness",
-                BrowseHeaderMenuEntry.choices([nil] + AlbumCompleteness.allCases.map(Optional.some), selection: $completeness) {
-                    if let status = $0 { Text(status.displayTitle) } else { Text("All Albums") }
-                }
-            )
+            .choices([nil] + AlbumCompleteness.allCases.map(Optional.some), selection: $completeness,
+                     submenu: "Album Completeness") {
+                if let status = $0 { Text(status.displayTitle) } else { Text("All Albums") }
+            }
         ])
         return [filters, sort]
+    }
+
+    private var arrangementSelection: Binding<GroupArrangement> {
+        route == .artists ? Bindable(preferences).artistsArrangement : $arrangement
     }
 
     private var emptyLibraryTitle: LocalizedStringResource {
@@ -473,24 +488,24 @@ struct GroupBrowserPage: View {
                 return AlbumCompleteness(tracks: group.tracks, unavailable: unavailable) == completeness
             }
         }
-        switch arrangement {
+        switch arrangementSelection.wrappedValue {
         case .title: return groups
         case .recentlyAdded: return groups.sorted { $0.latest > $1.latest }
         case .trackCount: return groups.sorted { $0.tracks.count > $1.tracks.count }
         }
     }
+}
 
-    private enum GroupArrangement: String, CaseIterable {
-        case title = "Title"
-        case recentlyAdded = "Date Added"
-        case trackCount = "Song Count"
+enum GroupArrangement: String, CaseIterable {
+    case title = "title"
+    case recentlyAdded = "recentlyAdded"
+    case trackCount = "trackCount"
 
-        var displayTitle: LocalizedStringResource {
-            switch self {
-            case .title: "Title"
-            case .recentlyAdded: "Date Added"
-            case .trackCount: "Song Count"
-            }
+    var displayTitle: LocalizedStringResource {
+        switch self {
+        case .title: "Title"
+        case .recentlyAdded: "Date Added"
+        case .trackCount: "Song Count"
         }
     }
 }

@@ -17,6 +17,7 @@ struct ArtworkSpectrumBadge: View {
     var isPresented = true
     var width: CGFloat?
     var verticalOutset: CGFloat = 0
+    var scrollVisibilityOverride: Bool?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
@@ -32,7 +33,7 @@ struct ArtworkSpectrumBadge: View {
     private var restingLevels: [CGFloat] { style == .audioInfo ? Self.silentLevels : Self.idleLevels }
 
     var body: some View {
-        let visible = style == .audioInfo ? isPresented : effectsVisible && isVisible
+        let visible = style == .audioInfo ? isPresented : effectsVisible && (scrollVisibilityOverride ?? isVisible)
         let animates = playback.playing && visible && !reduceMotion && scenePhase != .background
         let title: LocalizedStringResource = playback.playing ? "Playing" : "Current Song"
         Group {

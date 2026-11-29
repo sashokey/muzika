@@ -460,7 +460,7 @@ enum PerformanceProbe {
         let window = HoverCheckWindow(contentRect: CGRect(x: 0, y: 0, width: 640, height: 240),
                                       styleMask: .borderless, backing: .buffered, defer: false)
         let host = NSHostingView(rootView: BrowseTrackTable(
-            library: fixture.state.library, tracks: [track], playback: fixture.state.playback, usesSongsArtwork: true
+            library: fixture.state.library, tracks: [track], playback: fixture.state.playback
         ))
         window.contentView = host
         for _ in 0..<25 {
