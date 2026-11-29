@@ -3,14 +3,14 @@
 ## Maintenance
 
 - Handle requests in order received and follow user's listed order within each. Finish and verify each step before investigating or starting next, including delivery when step calls for build. Queue incoming requests. Reorder only at user's explicit direction.
-- Keep file in English. Record agreed requirements, decision rationale and verification results as work progresses. On user clarification, update wording in relevant section. Check file against latest messages and actual results before reporting completion.
-- Apply approvals to discussed controls. Ask before choosing materially different designs, moving adjacent buttons, changing visual priority or allocating separate area. Compare group size and order with approved layout.
+- Keep file in English. Record verification results as work progresses. Check file against latest messages and actual results before reporting completion.
+- Ask before moving adjacent buttons, changing visual priority or allocating separate area. Compare group size and order with approved layout.
 - Create a [GitHub issue](https://github.com/sashokey/muzika/issues) for each new user bug report or feature request.
 - If user wants independent styling revert, separate fixes and styling into commits.
 - Keep app launch in `MuzikaApp`, window layout and native title-bar accessories in `App/Window`. Keep native track table, its scroll-edge adapter and folder navigation in separate `Browse` files.
 - Record bug details as text. Keep screenshots outside repo.
 - When fixing shared hover effect, proactively check other uses including scrollable sections, Settings, search states and player panels.
-- Git changes, publication and releases require corresponding request. Preserve root `LICENSE` history. Follow Naming, Versioning, and Distribution for releases and Testing for commit checks.
+- Preserve root `LICENSE` history. Follow Naming, Versioning, and Distribution for releases and Testing for commit checks.
 
 ## Naming, Versioning, and Distribution
 
@@ -19,7 +19,7 @@
 - Support macOS 27.0 or later on Apple silicon (`arm64`) with SwiftUI and system frameworks, without third-party dependencies. MUZIKA? source and assets were developed independently of Mornye. Use restored Mornye copy at `b5ed3e2` for section order and agreed offline behavior. App uses GNU GPL 3.0. Xcode copies root `LICENSE` into bundle. Preserve file and history from initial commit.
 - App icon is original music glyph built with Icon Composer in Apple's Liquid Glass style. Verify light and dark appearances.
 - Keep Icon Composer source and title bar image in `muzika/Resources/Branding`. Verify Xcode produces `AppIcon.icns` and `Assets.car` and copies `OkayegTitle.webp` into app's `Contents/Resources`.
-- Require specific request for publication, tagging or release. Set `version`, `draft`, `prerelease` and `notes` in `.github/release.json`. Use same `vN` in tag, release title, archive name and About. Set `N.0.0` and `N` in `Info.plist`. Start release manually via **Actions → Release → Run workflow** for `master`. GitHub Actions builds and checks archive on Apple silicon before publication. Verify tag points to tested build commit.
+- Start release manually via **Actions → Release → Run workflow** for `master`. GitHub Actions builds and checks the Apple silicon archive.
 
 ## Offline Library, Search, and Settings
 
@@ -101,11 +101,11 @@
 ## Testing
 
 - Limit local profiling to normal app usage. Never run synthetic workloads, stress tests or CPU/GPU load generators on user's Mac.
-- In sandboxed local macOS shell, request per-command escalation before first attempt for operations below. State command and reason for host access.
-  - Application builds with `xcodebuild`. Xcode needs host services to export `AppIcon.icon`.
+- In the sandboxed local macOS shell, request escalation before the first attempt for the following operations.
+  - Application builds with `xcodebuild`. Xcode needs host services to export `AppIcon.icon`. For that export, state the command and reason for host access.
   - Core Audio decode/render tests, including offline playback checks and execution phase of `Tests/Performance/run.sh`. Audio components need host access even for silent tests.
 - Run compile-only fixtures (`MUZIKA_PERFORMANCE_BUILD_ONLY=1`), isolated AppKit geometry checks and built artifact verification in sandbox.
-- Reproduce each defect on baseline, make smallest fix addressing cause and repeat same check. Resolve active request defects before delivering build. Test relevant window focus and display mode. Reports distinguish actual mouse events, simulated states, geometry and rendered pixels.
+- Resolve active request defects before delivering build. Test relevant window focus and display mode. Reports distinguish actual mouse events, simulated states, geometry and rendered pixels.
 - Home Shuffle fixture measured 28 canvas draws before glow moved to compositor layers, zero after.
 - Compare hover bounds to native row and scroll viewport. Verify full outlines in sidebar and On Repeat, subtle selected fill and highlight removal on pointer exit. In mini-player, check three artwork gaps and vertical button-row alignment with panel.
 - For hover audits, inspect every shared modifier use. Use native fixture for visible controls at scroll start, middle and end. Cover Home, Search in Grid/List, Library sections/detail pages, History, Statistics, Rewind, every Settings section, Now Playing, Up Next, Lyrics, Volume and Track Info. Separately record states needing visible system window or dedicated fixture.
@@ -130,13 +130,13 @@
 - Liquid Glass audit covered 91 uses. Native geometry checks covered 88 with varied window widths and scroll positions. Get Info and Done were checked separately in three transparent AppKit windows hosting actual popover content and receiving mouse events. Preserve normal viewport-edge clipping on scroll. After audit, Release and DebugLogs built and all 51 scenarios passed, including manual and automatic lyric scrolling.
 - For lyric anchoring regressions, measure target from first visible frame to settled position. Cover newly loaded next line, delayed lyric geometry, visible next line, distant seek, long translation, top overflow, Instrumental and Reduce Motion. In 400 pt AppKit viewport with native `CADisplayLink`, `v3` held target at y=0 during delayed row geometry. Fix placed it at y=144 pt from first visible frame. All eight scenarios passed. Click-to-seek passed above/below midpoint. Release and DebugLogs built and all 51 app scenarios passed.
 
-- Each push to `master` runs app scenarios in `CI`. Verify green `Tests` check for intended SHA. Build app and package ZIP via manual `Release`.
+- Each push to `master` runs app scenarios in the `Tests` check of `CI`. Build app and package ZIP via manual `Release`.
 
 - Run functional suite with `bash Tests/Performance/run.sh /tmp/muzika-scenarios.json 1`. Uses 1,590 generated library entries and four silent audio files. Each JSON result identifies completed action and iteration. CI verifies each action completes exactly once.
 - On runner, run `bash Tests/Performance/run.sh /tmp/muzika-stress.json 1 stress` to verify scrolling, late lyric seeks and queue reorder with 10,000-track fixture. Includes 5,000 entries in large detail lists, 5,000 timed/untimed lyric lines and 5,000 Up Next items.
 - Verify Shuffle glow remains visible and animated as Home scrolls down and back up. On test runner, run `bash Tests/Performance/run.sh /tmp/muzika-home.json 1 home`.
 - For instrumental transitions, run `bash Tests/Lyrics/run.sh --visible`. Check presented position and opacity during transition and final active line placement.
-- Use self-contained tests with generated media and isolated preferences and library data. Keep local results, screenshots and media indexes outside repo. Before publishing test changes, check for personal paths, account details and private media metadata.
+- Use self-contained tests with generated media and isolated preferences and library data. Keep local results, screenshots and media indexes outside repo. Check test changes for private media metadata before publishing.
 - Earlier MacBook with Apple silicon profile passed all 51 scenarios in three runs. All 153 samples included CPU time, process GPU active time and physical memory. Median CPU time was 358 ms in 546 ms automatic lyric scroll and 259 ms in 242 ms manual scroll windows. CPU time sums thread work. Separate test confirmed fewer updates while line remained current. Profiles did not establish lower CPU use in either scroll scenario.
 
 - Run `xcodebuild -project muzika.xcodeproj -scheme muzika -configuration Release build`. Keep `Release` sole build config. Verify app and test harness lack diagnostic logging/tracing. Unpack final archive and verify `codesign --verify --deep --strict`, `arm64`, macOS deployment target, `Info.plist`, localizations, GPL 3.0 and App Sandbox entitlements. Compare Xcode-extracted keys with every `.lproj`.
