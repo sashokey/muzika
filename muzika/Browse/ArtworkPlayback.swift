@@ -67,14 +67,6 @@ enum ArtworkPlaybackLayout {
         }
     }
 
-    var buttonCornerRadius: CGFloat? {
-        switch self {
-        case .grid: nil
-        case .row: 5
-        case .song: Self.songArtworkCornerRadius
-        }
-    }
-
     var symbolSize: CGFloat {
         switch self {
         case .grid: 14
@@ -93,11 +85,46 @@ enum ArtworkPlaybackLayout {
 
     func containsButton(at point: CGPoint, in artwork: CGRect) -> Bool {
         let frame = buttonFrame(in: artwork)
-        guard buttonCornerRadius == nil else { return frame.contains(point) }
+        guard self == .grid else { return frame.contains(point) }
         let dx = point.x - frame.midX
         let dy = point.y - frame.midY
         let radius = frame.width / 2
         return dx * dx + dy * dy <= radius * radius
+    }
+}
+
+private struct ArtworkPlaybackGlyph: Shape {
+    let isPause: Bool
+
+    func path(in rect: CGRect) -> Path {
+        let x = rect.minX
+        let y = rect.minY
+        let width = rect.width
+        let height = rect.height
+        var path = Path()
+        if isPause {
+            let corner = min(width, height) * 0.07
+            for offset in [0.075, 0.645] {
+                let bar = CGRect(x: x + width * offset, y: y + height * 0.06,
+                                 width: width * 0.28, height: height * 0.88)
+                path.addRoundedRect(in: bar, cornerSize: CGSize(width: corner, height: corner))
+            }
+        } else {
+            let left = x + width * 0.07
+            let right = rect.maxX - width * 0.02
+            let mid = rect.midY
+            path.move(to: CGPoint(x: left, y: y + height * 0.15))
+            path.addQuadCurve(to: CGPoint(x: left + width * 0.11, y: y + height * 0.06),
+                              control: CGPoint(x: left, y: y))
+            path.addLine(to: CGPoint(x: right - width * 0.05, y: mid - height * 0.045))
+            path.addQuadCurve(to: CGPoint(x: right - width * 0.05, y: mid + height * 0.045),
+                              control: CGPoint(x: right, y: mid))
+            path.addLine(to: CGPoint(x: left + width * 0.11, y: rect.maxY - height * 0.06))
+            path.addQuadCurve(to: CGPoint(x: left, y: rect.maxY - height * 0.15),
+                              control: CGPoint(x: left, y: rect.maxY))
+            path.closeSubpath()
+        }
+        return path
     }
 }
 
@@ -287,17 +314,17 @@ private struct ArtworkPlaybackControl: View {
         let button = Button(action: action) {
             Group {
                 if showsControl {
-                    let glass = Glass.regular.interactive()
-                    let symbol = CenteredControlSymbol(name: state.symbol, size: CGSize(width: size, height: size),
-                                                       pointSize: layout.symbolSize)
-                    if let radius = layout.buttonCornerRadius {
-                        let outline = RoundedRectangle(cornerRadius: radius)
-                        symbol.glassEffect(glass, in: outline)
-                            .clipShape(outline)
-                            .contentShape(Rectangle())
-                    } else {
-                        symbol.glassEffect(glass, in: Circle())
+                    if layout == .grid {
+                        CenteredControlSymbol(name: state.symbol, size: CGSize(width: size, height: size),
+                                              pointSize: layout.symbolSize)
+                            .glassEffect(.regular.interactive(), in: Circle())
                             .contentShape(Circle())
+                    } else {
+                        Color.clear
+                            .frame(width: layout.symbolSize, height: layout.symbolSize)
+                            .glassEffect(.regular.tint(.white.opacity(0.65)), in: ArtworkPlaybackGlyph(isPause: state.showsPlaying))
+                            .frame(width: size, height: size)
+                            .contentShape(Rectangle())
                     }
                 } else {
                     Color.clear.frame(width: size, height: size)

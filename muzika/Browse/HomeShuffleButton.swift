@@ -2,11 +2,6 @@ import AppKit
 import QuartzCore
 import SwiftUI
 
-func shuffleGlowNeedsClipping(frame: CGRect, movingBy offset: CGPoint, inside bounds: CGRect) -> Bool {
-    let traveledFrame = frame.union(frame.offsetBy(dx: offset.x, dy: offset.y))
-    return !bounds.contains(traveledFrame)
-}
-
 struct HomeShuffleButton: View {
     let allowsMotion: Bool
     let action: () -> Void
@@ -51,18 +46,42 @@ struct HomeShuffleButton: View {
     }
 }
 
-@MainActor
-private enum ShuffleGlowMotion {
+enum ShuffleGlowMotion {
+    struct Sample: Sendable {
+        let position: CGPoint
+        let scale: CGSize
+        let opacity: Float
+    }
+
+    struct Lobe: Sendable {
+        let center: CGPoint
+        let size: CGSize
+        let color: UInt32
+        let frames: [Sample]
+
+        init(center: CGPoint, size: CGSize, color: UInt32, phase: Double) {
+            self.center = center
+            self.size = size
+            self.color = color
+            frames = (0..<steps).map { step in
+                let angle = 2 * .pi * Double(step) / Double(steps) + phase
+                return Sample(
+                    position: CGPoint(x: 0.014 * sin(angle), y: 0.034 * cos(angle)),
+                    scale: CGSize(width: 1 + 0.14 * sin(angle + 0.7), height: 1 + 0.17 * cos(angle + 0.35)),
+                    opacity: Float(0.77 + 0.18 * cos(angle + 1.3))
+                )
+            }
+        }
+    }
+
     static let framesPerSecond = 20
     static let cycle = 7
-    static let displacement = CGPoint(x: 48, y: -14)
     static let steps = framesPerSecond * cycle
-    static let keyTimes = (0...steps).map { NSNumber(value: Double($0) / Double(steps)) }
-    static let offsets = (0..<steps).map { step in
-        let phase = 2 * Double.pi * Double(step) / Double(steps)
-        let shift = sin(phase) / 2
-        return NSValue(point: CGPoint(x: displacement.x * shift, y: displacement.y * shift))
-    }
+    static let lobes = [
+        Lobe(center: CGPoint(x: -0.136, y: -0.024), size: CGSize(width: 0.40, height: 0.51), color: 0x315CFF, phase: 0),
+        Lobe(center: CGPoint(x: 0, y: 0.035), size: CGSize(width: 0.42, height: 0.57), color: 0x923BFF, phase: 2 * .pi / 3),
+        Lobe(center: CGPoint(x: 0.136, y: -0.011), size: CGSize(width: 0.39, height: 0.47), color: 0x28C9EB, phase: 4 * .pi / 3)
+    ]
 }
 
 private struct ShuffleGlow: NSViewRepresentable {
@@ -75,28 +94,22 @@ private struct ShuffleGlow: NSViewRepresentable {
     }
 
     final class GlowView: NSView {
-        private static let texture: CGImage? = {
-            guard let url = Bundle.main.url(forResource: "ShuffleGlow", withExtension: "png") else { return nil }
-            guard let image = NSImage(contentsOf: url)?.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
-            let bitmap = CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
-            let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
-            guard let context = CGContext(data: nil, width: image.width, height: image.height,
-                                          bitsPerComponent: 8, bytesPerRow: 0, space: colorSpace,
-                                          bitmapInfo: bitmap) else { return image }
-            context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
-            return context.makeImage() ?? image
-        }()
-
-        private let glow = CALayer()
+        private static let keyTimes = (0...ShuffleGlowMotion.steps).map {
+            NSNumber(value: Double($0) / Double(ShuffleGlowMotion.steps))
+        }
+        private static let textures = ShuffleGlowMotion.lobes.map { texture(color: $0.color) }
+        private let glowLayers = ShuffleGlowMotion.lobes.map { _ in CALayer() }
         private var animates = false
-        private var laidOutSize = CGSize.zero
+        private var animationBounds = CGRect.zero
 
         init() {
             super.init(frame: .zero)
             wantsLayer = true
-            layer?.masksToBounds = true
-            glow.contents = Self.texture
-            layer?.addSublayer(glow)
+            layerContentsRedrawPolicy = .onSetNeedsDisplay
+            for (glow, texture) in zip(glowLayers, Self.textures) {
+                glow.contents = texture
+                layer?.addSublayer(glow)
+            }
         }
 
         required init?(coder: NSCoder) { nil }
@@ -105,17 +118,22 @@ private struct ShuffleGlow: NSViewRepresentable {
 
         override func layout() {
             super.layout()
-            guard bounds.size != laidOutSize else { return }
-            laidOutSize = bounds.size
-            let span = min(bounds.width, bounds.height * 2.25)
+            guard bounds != animationBounds else { return }
+            animationBounds = bounds
+            let field = fieldSize
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            glow.bounds = CGRect(x: 0, y: 0, width: span * 300 / 320, height: bounds.height * 112 / 144)
-            glow.position = CGPoint(x: bounds.midX, y: bounds.midY)
-            let motion = ShuffleGlowMotion.displacement
-            let start = glow.frame.offsetBy(dx: -motion.x / 2, dy: -motion.y / 2)
-            layer?.masksToBounds = shuffleGlowNeedsClipping(frame: start, movingBy: motion, inside: bounds)
+            for (glow, lobe) in zip(glowLayers, ShuffleGlowMotion.lobes) {
+                guard let pose = lobe.frames.first else { continue }
+                glow.removeAnimation(forKey: "glow")
+                glow.bounds = CGRect(origin: .zero, size: CGSize(width: field.width * lobe.size.width,
+                                                                  height: field.height * lobe.size.height))
+                glow.position = position(pose, in: lobe)
+                glow.transform = transform(pose)
+                glow.opacity = pose.opacity
+            }
             CATransaction.commit()
+            updateAnimation()
         }
 
         override func viewDidMoveToWindow() {
@@ -130,21 +148,73 @@ private struct ShuffleGlow: NSViewRepresentable {
         }
 
         private func updateAnimation() {
-            guard animates, window != nil, glow.contents != nil else {
-                glow.removeAnimation(forKey: "drift")
-                return
+            for (glow, lobe) in zip(glowLayers, ShuffleGlowMotion.lobes) {
+                if animates, window != nil, !animationBounds.isEmpty, glow.contents != nil {
+                    if glow.animation(forKey: "glow") == nil {
+                        glow.add(animation(for: lobe), forKey: "glow")
+                    }
+                } else {
+                    glow.removeAnimation(forKey: "glow")
+                }
             }
-            guard glow.animation(forKey: "drift") == nil else { return }
-            let drift = CAKeyframeAnimation(keyPath: "position")
-            drift.values = ShuffleGlowMotion.offsets
-            drift.keyTimes = ShuffleGlowMotion.keyTimes
-            drift.calculationMode = .discrete
-            drift.isAdditive = true
-            drift.duration = Double(ShuffleGlowMotion.cycle)
+        }
+
+        private var fieldSize: CGSize {
+            CGSize(width: min(animationBounds.width, animationBounds.height * 2.25), height: animationBounds.height)
+        }
+
+        private func position(_ pose: ShuffleGlowMotion.Sample, in lobe: ShuffleGlowMotion.Lobe) -> CGPoint {
+            let field = fieldSize
+            return CGPoint(x: animationBounds.midX + (lobe.center.x + pose.position.x) * field.width,
+                           y: animationBounds.midY + (lobe.center.y + pose.position.y) * field.height)
+        }
+
+        private func transform(_ pose: ShuffleGlowMotion.Sample) -> CATransform3D {
+            CATransform3DMakeScale(pose.scale.width, pose.scale.height, 1)
+        }
+
+        private func animation(for lobe: ShuffleGlowMotion.Lobe) -> CAAnimationGroup {
+            let group = CAAnimationGroup()
+            group.animations = [
+                keyframes("position", lobe.frames.map { NSValue(point: position($0, in: lobe)) }),
+                keyframes("transform", lobe.frames.map { NSValue(caTransform3D: transform($0)) }),
+                keyframes("opacity", lobe.frames.map { NSNumber(value: $0.opacity) })
+            ]
+            group.duration = Double(ShuffleGlowMotion.cycle)
             let rate = Float(ShuffleGlowMotion.framesPerSecond)
-            drift.preferredFrameRateRange = CAFrameRateRange(minimum: 15, maximum: rate, preferred: rate)
-            drift.repeatCount = .infinity
-            glow.add(drift, forKey: "drift")
+            group.preferredFrameRateRange = CAFrameRateRange(minimum: 15, maximum: rate, preferred: rate)
+            group.repeatCount = .infinity
+            return group
+        }
+
+        private func keyframes(_ property: String, _ values: [Any]) -> CAKeyframeAnimation {
+            let animation = CAKeyframeAnimation(keyPath: property)
+            animation.values = values
+            animation.keyTimes = Self.keyTimes
+            animation.calculationMode = .discrete
+            animation.duration = Double(ShuffleGlowMotion.cycle)
+            return animation
+        }
+
+        private static func texture(color: UInt32) -> CGImage? {
+            let size = 64
+            let space = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+            guard let context = CGContext(data: nil, width: size, height: size, bitsPerComponent: 8,
+                                          bytesPerRow: 0, space: space,
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+            let red = CGFloat((color >> 16) & 255) / 255
+            let green = CGFloat((color >> 8) & 255) / 255
+            let blue = CGFloat(color & 255) / 255
+            let colors: [CGColor] = [1.0, 0.89, 0.29, 0].map {
+                CGColor(red: red, green: green, blue: blue, alpha: $0)
+            }
+            guard let gradient = CGGradient(colorsSpace: space, colors: colors as CFArray,
+                                            locations: [0, 0.37, 0.69, 1]) else { return nil }
+            let radius = CGFloat(size) / 2
+            let center = CGPoint(x: radius, y: radius)
+            context.drawRadialGradient(gradient, startCenter: center, startRadius: 0,
+                                       endCenter: center, endRadius: radius, options: [])
+            return context.makeImage()
         }
     }
 }

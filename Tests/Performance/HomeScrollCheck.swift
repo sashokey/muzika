@@ -38,7 +38,7 @@ enum HomeScrollCheck {
               sampler.glowChanges > 1 else {
             throw Failure(
                 "Shuffle scroll: \(sampler.visibleFrames)/\(sampler.callbacks) visible frames, "
-                + "\(sampler.animatedFrames) with glow animations, \(sampler.glowChanges) presented glow positions"
+                + "\(sampler.animatedFrames) with glow animations, \(sampler.glowChanges) presented glow shapes"
             )
         }
     }
@@ -57,7 +57,7 @@ enum HomeScrollCheck {
         let origin: CGPoint
         let endY: CGFloat
         var startTime: CFTimeInterval?
-        var lastGlowPosition: CGPoint?
+        var lastGlowShapes: [CGFloat] = []
         var callbacks = 0
         var visibleFrames = 0
         var glowChanges = 0
@@ -85,11 +85,15 @@ enum HomeScrollCheck {
                !visible.isNull, visible.height >= glowBounds.height * 0.5 {
                 visibleFrames += 1
             }
-            if layers.allSatisfy({ $0.animation(forKey: "drift") != nil }) {
+            if layers.allSatisfy({ $0.animation(forKey: "glow") != nil }) {
                 animatedFrames += 1
             }
-            if let position = layers.first?.presentation()?.position, position != lastGlowPosition {
-                lastGlowPosition = position
+            let shapes = layers.compactMap { layer -> CGFloat? in
+                guard let frame = layer.presentation()?.frame, frame.height > 0 else { return nil }
+                return frame.width / frame.height
+            }
+            if shapes.count == layers.count, shapes != lastGlowShapes {
+                lastGlowShapes = shapes
                 glowChanges += 1
             }
         }

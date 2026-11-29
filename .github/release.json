@@ -1,6 +1,6 @@
 {
-  "version": "v22",
+  "version": "v23",
   "draft": false,
   "prerelease": false,
-  "notes": "- Unify Home, Recently Added, Albums and Listening History cards. Home fills the available width, and Recently Played starts playback from its Play control.\n- Use the same track table and artwork playback controls across library and search pages. Align section headings, spacing, and track counts.\n- Use native macOS menus for Sort, Filters and Folder Order. Preserve the Artists sort choice and keep navigation responsive while the library loads.\n- Keep the mini-player size fixed during interactions, including seeking.\n\nRequires macOS 27 or later on Apple silicon. The app archive is ad-hoc signed."
+  "notes": "- Keep the Shuffle glow centered as its colors and outline change together.\n- Apply Liquid Glass directly to Play and Pause glyphs in lists and tables.\n- Match the spacing below the header in Artists, Recently Added and Folders.\n- Show the artist credit before the song count on album pages.\n\nRequires macOS 27 or later on Apple silicon. The app archive is ad-hoc signed."
 }

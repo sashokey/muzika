@@ -72,7 +72,7 @@ struct TrackBrowserPage: View {
 
     private var headingSubtitle: String {
         let count = trackCount(tracks.count)
-        return albumArtistCredit.map { "\(count) · \($0)" } ?? count
+        return albumArtistCredit.map { "\($0) · \(count)" } ?? count
     }
 
     private func header(onlyAlbums: Bool, selectedTracks: [AudioTrack]) -> some View {

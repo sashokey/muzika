@@ -159,7 +159,7 @@ struct FolderBrowserPage: View {
                     Divider().padding(.leading, 46)
                 }
             }
-            .padding(.top, BrowseLayout.entryTopPadding(rowPadding: Self.rowVerticalPadding))
+            .padding(.top, BrowseLayout.listEntryTopPadding)
             .padding(.bottom, 12)
         }
         .browseHoverGutter()

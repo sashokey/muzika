@@ -327,7 +327,7 @@ private struct RecentlyAddedPage: View {
                     )
                 }
             }
-            .padding(.top, BrowseLayout.entryTopPadding(rowPadding: query.isEmpty ? Self.shortcutVerticalPadding : 0))
+            .padding(.top, query.isEmpty ? BrowseLayout.listEntryTopPadding : BrowseLayout.headerSpacing)
             .padding(.horizontal, 26)
             .padding(.bottom, 24)
         }
@@ -423,7 +423,7 @@ struct GroupBrowserPage: View {
                             )
                         }
                     }
-                    .padding(.top, BrowseLayout.entryTopPadding(rowPadding: route == .albums ? 0 : BrowseGroupList.rowVerticalPadding))
+                    .padding(.top, route == .albums ? BrowseLayout.headerSpacing : BrowseLayout.listEntryTopPadding)
                     .padding(.horizontal, 26)
                     .padding(.bottom, 22)
                 }
