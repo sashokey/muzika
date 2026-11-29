@@ -1,12 +1,15 @@
 import AppKit
 import AVFAudio
 import CoreImage
+import CryptoKit
 import Darwin
 import Foundation
 import Metal
+import Observation
 import QuartzCore
 import ScreenCaptureKit
 import SwiftUI
+import Synchronization
 
 final class BenchmarkDefaults: UserDefaults, @unchecked Sendable {
     override func object(forKey defaultName: String) -> Any? { nil }
@@ -45,7 +48,7 @@ enum PerformanceProbe {
     static func main() async throws {
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
-        guard showsWindow else {
+        guard showsWindow || usesNativeSeekTracking else {
             try await run()
             return
         }
@@ -98,6 +101,13 @@ enum PerformanceProbe {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         try encoder.encode(results).write(to: report, options: .atomic)
+    }
+
+    private static var usesNativeSeekTracking: Bool {
+        let mode = CommandLine.arguments.dropFirst(4).first ?? "suite"
+        guard mode == "suite" else { return false }
+        guard let filter = ProcessInfo.processInfo.environment["MUZIKA_PERFORMANCE_ACTIONS"] else { return true }
+        return filter.split(separator: ",").contains("player.time_labels_and_native_seek")
     }
 
     private static var showsWindow: Bool {
@@ -310,8 +320,10 @@ enum PerformanceProbe {
             Action("playback.volume") { $0.state.setVolume(0.35) },
             Action("player.open") { $0.state.showPlayer() },
             Action("player.audio_info_spectrum_width") { _ in try verifyAudioInfoSpectrumWidth() },
+            Action("player.audio_info_spectrum_hold_attack") { _ in try await verifyAudioInfoSpectrumHoldAndAttack() },
             Action("player.audio_info_spectrum_timing") { _ in try await verifyAudioInfoSpectrumTiming() },
             Action("player.audio_info_spectrum_high_sample_rate") { _ in try verifyAudioInfoSpectrumAtHighSampleRate() },
+            Action("player.time_labels_and_native_seek") { try verifyTimeLabelsAndNativeSeek($0) },
             Action("player.track_credit_visibility") { try verifyTrackCreditVisibility($0.media[0]) },
             Action("player.lyrics") { $0.state.togglePanel(.lyrics) },
             Action("lyrics.auto_follow") { fixture in
@@ -369,6 +381,7 @@ enum PerformanceProbe {
                 }
             },
             Action("waves.frame") { try $0.renderWave() },
+            Action("waves.reusable_maps") { _ in try verifyReusableWaveMaps() },
             Action("library.scan") { await $0.state.library.addSource($0.importFolder) },
             Action("cache.artwork_clear") { $0.state.library.clearArtworkCache() },
             Action("playback.dismiss") { $0.state.dismissPlayback() },
@@ -642,6 +655,98 @@ enum PerformanceProbe {
         guard allAnimated else { throw HomeScrollCheck.Failure("A presented Play transition skipped its intermediate frames") }
     }
 
+    private static func verifyAudioInfoSpectrumHoldAndAttack() async throws {
+        let rate = 48_000.0
+        let analyzer = AudioInfoSpectrum()
+        func tone(at frame: Int64, time: TimeInterval) -> [Float] {
+            analyzer.read(at: time) { left, right in
+                for index in left.indices {
+                    let time = Double(frame + Int64(index)) / rate
+                    let level = Float(0.5 * sin(2 * Double.pi * 1_000 * time))
+                    left[index] = level
+                    right[index] = -level
+                }
+                return .samples(frame: frame, sampleRate: rate)
+            }
+        }
+
+        var failures: [String] = []
+        let first = tone(at: 0, time: 10).max() ?? 0
+        if !(0.15..<0.6).contains(first) { failures.append("first rise was \(first)") }
+        var sustained: [Float] = []
+        for step in 1...16 { sustained = tone(at: Int64(step * 800), time: 10 + Double(step) / 60) }
+        if (sustained.max() ?? 0) <= 0.75 { failures.append("sustained tone did not settle") }
+        let lastTone = 10 + 16.0 / 60
+        if analyzer.read(at: lastTone + 0.05, { _, _ in .missing }) != sustained {
+            failures.append("50 ms missing input changed the bars")
+        }
+        if !analyzer.read(at: lastTone + 0.20, { _, _ in .missing }).isEmpty {
+            failures.append("200 ms missing input retained old bars")
+        }
+
+        let beforeRetry = tone(at: 17 * 800, time: 11)
+        if analyzer.read(at: 11.05, { _, _ in .retry }) != beforeRetry { failures.append("50 ms retry changed the bars") }
+        if !analyzer.read(at: 11.20, { _, _ in .retry }).isEmpty { failures.append("200 ms retry retained old bars") }
+
+        _ = tone(at: 18 * 800, time: 12)
+        analyzer.reset()
+        if !analyzer.read(at: 12.01, { _, _ in .missing }).isEmpty { failures.append("reset retained old bars") }
+        let silence = analyzer.read(at: 12.02) { left, right in
+            left.update(repeating: 0)
+            right.update(repeating: 0)
+            return .samples(frame: 19 * 800, sampleRate: rate)
+        }
+        if silence != Array(repeating: 0, count: 16) { failures.append("fresh PCM silence was not analyzed") }
+        if !failures.isEmpty { throw HomeScrollCheck.Failure(failures.joined(separator: ", ")) }
+
+        let url = BenchmarkPaths.scratch.appending(path: "sustained-tone-\(UUID().uuidString).caf")
+        let format = PCMStreamFormat.format
+        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 144_000)!
+        buffer.frameLength = buffer.frameCapacity
+        let channels = buffer.floatChannelData!
+        for frame in 0..<Int(buffer.frameLength) {
+            let value = Float(0.5 * sin(2 * Double.pi * 1_000 * Double(frame) / rate))
+            channels[0][frame] = value
+            channels[1][frame] = -value
+        }
+        do {
+            var settings = format.settings
+            settings[AVLinearPCMIsNonInterleaved] = false
+            let file = try AVAudioFile(forWriting: url, settings: settings)
+            try file.write(from: buffer)
+        }
+
+        let playback = try PCMPlayback(mode: .offline)
+        let source = PCMPlayback.Source(id: UUID(), url: url, lease: nil)
+        playback.begin(source, position: 0, play: true)
+        playback.setAudioInfoSpectrumEnabled(true)
+        for _ in 0..<200 {
+            playback.poll()
+            if playback.readyForOfflineRender { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        guard playback.readyForOfflineRender else { throw HomeScrollCheck.Failure("Sustained PCM did not start") }
+        var levels: [Float] = []
+        for _ in 0..<8 {
+            _ = try playback.render(800)
+            levels = playback.audioInfoSpectrum()
+        }
+        guard (levels.max() ?? 0) > 0.75 else { throw HomeScrollCheck.Failure("Transport did not analyze sustained PCM") }
+        for _ in 0..<32 where playback.isRendering {
+            _ = try playback.render(2048)
+            let bars = playback.audioInfoSpectrum()
+            if playback.isRendering { levels = bars }
+        }
+        guard !playback.isRendering, playback.livePosition.map({ $0 > 0 && $0 < 3 }) == true,
+              playback.audioInfoSpectrum() == levels else {
+            throw HomeScrollCheck.Failure("A scheduled PCM coverage gap did not retain the previous levels")
+        }
+        playback.begin(source, position: 0.3, play: true)
+        guard playback.audioInfoSpectrum().isEmpty else {
+            throw HomeScrollCheck.Failure("A real seek retained the pre-seek levels")
+        }
+    }
+
     private static func verifyAudioInfoSpectrumTiming() async throws {
         let url = BenchmarkPaths.scratch.appending(path: "spectrum-\(UUID().uuidString).caf")
         let format = PCMStreamFormat.format
@@ -678,8 +783,8 @@ enum PerformanceProbe {
         }
         playback.setAudioInfoSpectrumEnabled(true)
         let levels = playback.audioInfoSpectrum()
-        guard levels.count == 16, levels[7] > 0.75,
-              levels[7] == levels.max(), levels[7] - levels[15] > 0.4 else {
+        guard levels.count == 16, (0.15..<0.6).contains(levels[7]),
+              levels[7] == levels.max(), levels[7] - levels[15] > 0.12 else {
             throw HomeScrollCheck.Failure("Audio info did not read the scheduled tone at the playback position: \(levels)")
         }
         playback.begin(source, position: 0.4, play: true)
@@ -691,14 +796,23 @@ enum PerformanceProbe {
     private static func verifyAudioInfoSpectrumAtHighSampleRate() throws {
         let sampleRate = 96_000.0
         let analyzer = AudioInfoSpectrum(sampleRate: sampleRate)
-        let levels = analyzer.read { left, right in
-            for index in left.indices {
-                let value = 0.5 * sin(2 * Float.pi * 72 * Float(index) / Float(sampleRate))
-                left[index] = value
-                right[index] = -value
+        func bass(at step: Int) -> [Float] {
+            let frame = step * 1_600
+            return analyzer.read(at: Double(step) / 60) { left, right in
+                for index in left.indices {
+                    let value = 0.5 * sin(2 * Float.pi * 72 * Float(frame + index) / Float(sampleRate))
+                    left[index] = value
+                    right[index] = -value
+                }
+                return .samples(frame: Int64(frame), sampleRate: sampleRate)
             }
-            return .samples(frame: 96_000, sampleRate: sampleRate)
         }
+        let first = bass(at: 0)
+        guard first.count == 16, (0.15..<0.6).contains(first[0]), first[0] == first.max() else {
+            throw HomeScrollCheck.Failure("Audio info failed the first bass observation at 96 kHz: \(first)")
+        }
+        var levels = first
+        for step in 1...16 { levels = bass(at: step) }
         guard levels.count == 16, levels[0] > 0.75, levels[0] == levels.max() else {
             throw HomeScrollCheck.Failure("Audio info lost the bass band at 96 kHz: \(levels)")
         }
@@ -746,6 +860,334 @@ enum PerformanceProbe {
         }
         if run.width > 0 { bars.append(run) }
         return bars
+    }
+
+    private static func verifyTimeLabelsAndNativeSeek(_ fixture: Fixture) throws {
+        let playback = PlaybackController(library: fixture.state.library, defaults: BenchmarkDefaults(), mode: .offline)
+        playback.addToQueue(fixture.media, next: false)
+        defer { playback.dismiss() }
+        playback.seek(to: 5.3)
+        let labels = playback.timeLabels
+        let changes = Atomic(0)
+        withObservationTracking {
+            _ = labels.elapsedSecond
+        } onChange: {
+            changes.wrappingAdd(1, ordering: .relaxed)
+        }
+        playback.seek(to: 5.4)
+        playback.seek(to: 5.21)
+        try checkSeekUI(changes.load(ordering: .relaxed) == 0 && playback.position == 5.21,
+                        "The elapsed label observed a same-second move or the fractional seek was lost")
+        playback.seek(to: 6)
+        playback.seek(to: 6.1)
+        try checkSeekUI(changes.load(ordering: .relaxed) == 1 && labels.elapsedSecond == 6,
+                        "The elapsed label did not observe exactly one displayed-second change")
+        try checkSeekUI(labels === playback.timeLabels, "The controller replaced its time labels")
+
+        let independent = PlaybackTimeLabels()
+        independent.update(position: 5.3, duration: 20.25)
+        try checkSeekUI(independent.elapsedSecond == 5 && independent.remainingSecond == 14,
+                        "Elapsed and remaining times were not truncated independently")
+        let remainingChanges = Atomic(0)
+        withObservationTracking {
+            _ = independent.remainingSecond
+        } onChange: {
+            remainingChanges.wrappingAdd(1, ordering: .relaxed)
+        }
+        independent.update(position: 5.4, duration: 20.25)
+        independent.update(position: 5.18, duration: 20.25)
+        try checkSeekUI(remainingChanges.load(ordering: .relaxed) == 1 && independent.remainingSecond == 15
+                        && independent.elapsedSecond == 5, "Remaining time did not observe its own displayed second")
+        independent.update(position: 400_000, duration: 900_000)
+        try checkSeekUI(independent.elapsedSecond == 360_000 && independent.remainingSecond == 360_000,
+                        "The time labels lost their upper clamp")
+        independent.update(position: .nan, duration: 900_000)
+        try checkSeekUI(independent.elapsedSecond == 0 && independent.remainingSecond == 0,
+                        "The time labels did not bound invalid playback data")
+
+        for scale: CGFloat in [1, 2] {
+            for direction in [NSUserInterfaceLayoutDirection.leftToRight, .rightToLeft] {
+                try verifySeekDrawing(scale: scale, direction: direction)
+            }
+        }
+        try verifySeekInput()
+    }
+
+    private final class SeekCheckWindow: NSWindow {
+        var fixtureScale: CGFloat = 1
+        override var backingScaleFactor: CGFloat { fixtureScale }
+        override var canBecomeKey: Bool { false }
+        override var canBecomeMain: Bool { false }
+    }
+
+    private final class SeekDragCell: NSSliderCell {
+        var trackChanges: ((NSSlider) -> Void)?
+
+        override func trackMouse(with event: NSEvent, in cellFrame: NSRect, of controlView: NSView,
+                                 untilMouseUp flag: Bool) -> Bool {
+            if let slider = controlView as? NSSlider { trackChanges?(slider) }
+            return true
+        }
+    }
+
+    private static func makeSeekSlider(scale: CGFloat) -> (NativeSeekSlider, SeekCheckWindow) {
+        let frame = NSRect(x: 0, y: 0, width: 320, height: 40)
+        let window = SeekCheckWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.fixtureScale = scale
+        window.alphaValue = 0
+        let slider = NativeSeekSlider(frame: frame)
+        window.contentView = slider
+        return (slider, window)
+    }
+
+    private static func verifySeekDrawing(scale: CGFloat, direction: NSUserInterfaceLayoutDirection) throws {
+        let (slider, window) = makeSeekSlider(scale: scale)
+        defer {
+            slider.stop()
+            window.contentView = nil
+        }
+        guard let cell = slider.cell as? NSSliderCell else { throw HomeScrollCheck.Failure("Native seek cell was unavailable") }
+        slider.userInterfaceLayoutDirection = direction
+        slider.configure(seekConfiguration(2, duration: 10))
+        slider.stop()
+        slider.refreshPosition(at: 10)
+        slider.needsDisplay = false
+        let initiallyDirty = slider.needsDisplay
+        let oldThumb = cell.knobRect(flipped: slider.isFlipped)
+        let subpixel = slider.refreshPosition(at: 10.005)
+        let exact = (slider.accessibilityValue() as? NSNumber)?.doubleValue ?? 0
+        try checkSeekUI(subpixel == nil && slider.needsDisplay == initiallyDirty
+                        && cell.knobRect(flipped: slider.isFlipped) == oldThumb
+                        && abs(exact - 2.005) < 0.00001, "Subpixel motion changed drawing or lost exact accessibility")
+        let crossing = scale == 1 ? 0.06 : 0.025
+        let damage = slider.refreshPosition(at: 10 + crossing)
+        let newThumb = cell.knobRect(flipped: slider.isFlipped)
+        let expected = oldThumb.union(newThumb).insetBy(dx: -1, dy: -1).intersection(slider.bounds)
+        try checkSeekUI(damage == expected && slider.needsDisplay && expected.width < slider.bounds.width
+                        && (direction == .rightToLeft ? newThumb.midX < oldThumb.midX : newThumb.midX > oldThumb.midX),
+                        "Pixel crossing damaged more than the old and new drawing at \(scale)× or moved the wrong way")
+
+        window.setContentSize(NSSize(width: 480, height: 40))
+        try checkSeekUI(cell.knobRect(flipped: slider.isFlipped).midX != newThumb.midX,
+                        "Window resizing did not update native seek geometry")
+        for (position, initial, tick) in [(0.0, 20.0, 20.001), (9.999, 25.0, 25.002)] {
+            slider.configure(seekConfiguration(position, duration: 10, entryID: UUID()))
+            slider.stop()
+            slider.refreshPosition(at: initial)
+            slider.needsDisplay = false
+            guard let endpoint = slider.refreshPosition(at: tick) else {
+                throw HomeScrollCheck.Failure("An endpoint change did not invalidate its thumb and fill")
+            }
+            try checkSeekUI(slider.bounds.contains(endpoint) && slider.needsDisplay && endpoint.width < slider.bounds.width,
+                            "Endpoint fill damage exceeded the slider")
+        }
+    }
+
+    private static func verifySeekInput() throws {
+        let (slider, window) = makeSeekSlider(scale: 1)
+        defer {
+            slider.stop()
+            window.contentView = nil
+        }
+        var previews: [Double] = []
+        var commits: [Double] = []
+        let entry = UUID()
+        slider.configure(seekConfiguration(20, entryID: entry))
+        slider.stop()
+        slider.refreshPosition(at: 30)
+        slider.refreshPosition(at: 30.04)
+        slider.configure(seekConfiguration(20.035, entryID: entry, seekRevision: 1))
+        try checkSeekUI(slider.doubleValue == 20.035, "A same-second backward seek left stale drawing")
+        slider.configure(seekConfiguration(20.025, entryID: entry, seekRevision: 1, playing: false))
+        try checkSeekUI(slider.doubleValue == 20.025, "Pause did not snap to the exact playback snapshot")
+        slider.configure(seekConfiguration(20.03, entryID: entry, seekRevision: 1))
+        try checkSeekUI(slider.doubleValue == 20.03, "Resume did not synchronize the playback snapshot")
+        slider.configure(seekConfiguration(20.031, entryID: entry, seekRevision: 1, reduceMotion: true,
+                                           preview: { previews.append($0) }, seek: { commits.append($0) }))
+        slider.refreshPosition(at: 42)
+        try checkSeekUI(slider.doubleValue == 20.031, "Reduce Motion interpolated beyond the snapshot")
+        let arrow = String(UnicodeScalar(NSRightArrowFunctionKey)!)
+        let key = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                   windowNumber: window.windowNumber, context: nil, characters: arrow,
+                                   charactersIgnoringModifiers: arrow, isARepeat: false, keyCode: 124)!
+        slider.keyDown(with: key)
+        try checkSeekUI(commits == [21.031] && slider.doubleValue == 21.031, "Keyboard did not commit an exact seek")
+        commits.removeAll()
+        func mouse(_ kind: NSEvent.EventType, at x: CGFloat) -> NSEvent {
+            NSEvent.mouseEvent(with: kind, location: NSPoint(x: x, y: 20), modifierFlags: [],
+                               timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                               context: nil, eventNumber: 1, clickCount: 1, pressure: kind == .leftMouseUp ? 0 : 1)!
+        }
+        if let bitmap = slider.bitmapImageRepForCachingDisplay(in: slider.bounds) {
+            slider.cacheDisplay(in: slider.bounds, to: bitmap)
+        }
+        let down = mouse(.leftMouseDown, at: 232)
+        let up = mouse(.leftMouseUp, at: 232)
+        NSApplication.shared.postEvent(up, atStart: false)
+        slider.mouseDown(with: down)
+        try checkSeekUI(previews.count >= 1 && commits.count == 1 && commits.last == previews.last
+                        && (70...80).contains(commits[0]), "Native mouse tracking did not preview and commit once on release")
+
+        previews.removeAll()
+        commits.removeAll()
+        let dragCell = SeekDragCell()
+        dragCell.minValue = slider.minValue
+        dragCell.maxValue = slider.maxValue
+        let action = slider.action
+        slider.cell = dragCell
+        slider.target = slider
+        slider.action = action
+        var committedDuringDrag = false
+        dragCell.trackChanges = { native in
+            for position in [65.0, 72.0] {
+                native.doubleValue = position
+                native.sendAction(native.action, to: native.target)
+                committedDuringDrag = committedDuringDrag || !commits.isEmpty
+            }
+        }
+        slider.mouseDown(with: mouse(.leftMouseDown, at: 200))
+        try checkSeekUI(previews == [65, 72] && commits == [72] && !committedDuringDrag,
+                        "Drag updates did not preview independently of the release seek")
+    }
+
+    private static func seekConfiguration(
+        _ position: Double, duration: Double = 100, entryID: UUID? = nil, seekRevision: UInt64 = 0, playing: Bool = true,
+        reduceMotion: Bool = false, preview: @escaping @MainActor (Double) -> Void = { _ in },
+        seek: @escaping @MainActor (Double) -> Void = { _ in }
+    ) -> SmoothSeekSlider {
+        SmoothSeekSlider(
+            duration: duration, snapshot: position, entryID: entryID, playing: playing, isVisible: true,
+            reduceMotion: reduceMotion, controlSize: .regular, seekRevision: seekRevision,
+            isRendering: { true }, livePosition: { position }, preview: preview, seek: seek)
+    }
+
+    private static func checkSeekUI(_ condition: @autoclosure () -> Bool, _ message: String) throws {
+        if !condition() { throw HomeScrollCheck.Failure(message) }
+    }
+
+    private static func verifyReusableWaveMaps() throws {
+        guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue(),
+              let owner = WaveMapTextures(device: device) else { throw CocoaError(.featureUnsupported) }
+        let textures = Mirror(reflecting: owner).children.compactMap { $0.value as? any MTLTexture }
+        try checkWaveMaps(textures.count == 2 && textures.allSatisfy {
+            $0.width == 64 && $0.height == 48 && $0.pixelFormat == .rgba8Unorm &&
+                $0.usage == .shaderRead && $0.storageMode == .shared
+        }, "The renderer did not own exactly two shared 64×48 RGBA textures")
+        let textureIDs = textures.map { ObjectIdentifier($0) }
+        let context = CIContext(mtlCommandQueue: queue, options: [.cacheIntermediates: false])
+        let extent = CGRect(x: 0, y: 0, width: WaveHeightField.width, height: WaveHeightField.height)
+        let palette = WavePalette.defaultPalette
+        var field = WaveHeightField()
+        var presentation = WavePresentation()
+        _ = presentation.update(active: true, size: extent.size)
+
+        func verifyFrame(tone: Float, digests: [String]) throws -> [UInt] {
+            guard presentation.canDraw,
+                  let surface = field.samples(spectrum: Array(repeating: tone, count: 32), delta: 0.12,
+                                              crest: palette.crest, reflection: palette.reflection),
+                  let maps = owner.upload(surface), let command = queue.makeCommandBuffer(),
+                  let submission = presentation.submit() else {
+                throw HomeScrollCheck.Failure("The reusable wave frame could not begin")
+            }
+            let bytes = [surface.height, surface.lighting]
+            let actualDigests = bytes.map { SHA256.hash(data: $0).map { String(format: "%02x", $0) }.joined() }
+            try checkWaveMaps(actualDigests == digests, "Reusable CPU payloads differed from the v23 map bytes")
+            let textureBytes = textures.map { texture in
+                var data = Data(count: WaveHeightField.Surface.byteCount)
+                data.withUnsafeMutableBytes {
+                    texture.getBytes($0.baseAddress!, bytesPerRow: 256,
+                                     from: MTLRegionMake2D(0, 0, 64, 48), mipmapLevel: 0)
+                }
+                return data
+            }
+            try checkWaveMaps(textureBytes == bytes, "Metal upload differed from the source RGBA bytes")
+            let reference = WaveScene.Maps(surface)
+            try checkWaveMaps(
+                rasterizedWave(maps.height, extent: extent, colorSpace: nil, context: context) ==
+                rasterizedWave(reference.height, extent: extent, colorSpace: nil, context: context),
+                "Metal height orientation or unmanaged color did not match the bitmap")
+            try checkWaveMaps(
+                rasterizedWave(maps.lighting, extent: extent, colorSpace: WaveScene.colorSpace, context: context) ==
+                rasterizedWave(reference.lighting, extent: extent, colorSpace: WaveScene.colorSpace, context: context),
+                "Metal lighting orientation or sRGB did not match the bitmap")
+
+            let targetFormat = MTLTextureDescriptor.texture2DDescriptor(
+                pixelFormat: .rgba8Unorm, width: 64, height: 48, mipmapped: false)
+            targetFormat.usage = [.shaderRead, .shaderWrite, .renderTarget]
+            guard let target = device.makeTexture(descriptor: targetFormat) else { throw CocoaError(.featureUnsupported) }
+            context.render(maps.lighting, to: target, commandBuffer: command, bounds: extent, colorSpace: WaveScene.colorSpace)
+            command.commit()
+            try checkWaveMaps(!presentation.canDraw && presentation.submit() == nil,
+                              "A wave upload was permitted while the command owned the texture pair")
+            command.waitUntilCompleted()
+            try checkWaveMaps(command.status == .completed && presentation.complete(submission, succeeded: true),
+                              "The completed command did not release ownership")
+            return bytes.map { $0.withUnsafeBytes { UInt(bitPattern: $0.baseAddress!) } }
+        }
+
+        let first = try verifyFrame(tone: 0.8, digests: [
+            "6c2252845f20c6283936a8c1d0aa94ee36d0c90776c01b446561a452e246df46",
+            "192e0c2487fca258766c96612c9489a27993999cff7390f97e6887aef1915614",
+        ])
+        let second = try verifyFrame(tone: 0.6, digests: [
+            "f277d530d6bf50f3aacbf3492f4160c517a1fc8a1f661a1115c77ce58971fb31",
+            "a2d0e0e48a5b2a2829cf266aea3b67997c8454d779161d81ea12a843b8a04dca",
+        ])
+        let updatedTextureIDs = Mirror(reflecting: owner).children.compactMap {
+            ($0.value as? any MTLTexture).map { ObjectIdentifier($0) }
+        }
+        try checkWaveMaps(first == second && textureIDs == updatedTextureIDs,
+                          "The wave CPU payload or GPU texture pair was replaced after warmup")
+
+        try verifyWaveCompletion(extent.size)
+        var reference = WaveScene()
+        var noTextures = WaveScene()
+        let spectrum = [Float](repeating: 0.8, count: 32)
+        let expected = reference.frame(palette: palette, spectrum: spectrum, delta: 0.12, extent: extent)
+        var requestedMaps = false
+        let fallback = noTextures.frame(palette: palette, spectrum: spectrum, delta: 0.12, extent: extent) { _ in
+            requestedMaps = true
+            return nil
+        }
+        try checkWaveMaps(requestedMaps &&
+            rasterizedWave(fallback, extent: extent, colorSpace: WaveScene.colorSpace, context: context) ==
+            rasterizedWave(expected, extent: extent, colorSpace: WaveScene.colorSpace, context: context),
+            "Wave rendering failed to fall back to bitmap maps without an allocation")
+    }
+
+    private static func verifyWaveCompletion(_ size: CGSize) throws {
+        var state = WavePresentation()
+        _ = state.update(active: true, size: size)
+        guard let first = state.submit(), state.complete(first, succeeded: true),
+              let second = state.submit(), first != second else {
+            throw HomeScrollCheck.Failure("Consecutive GPU owners shared an identifier")
+        }
+        try checkWaveMaps(!state.complete(first, succeeded: true) && !state.canDraw
+                          && state.complete(second, succeeded: true), "An obsolete completion released a newer wave owner")
+        let changes: [(Bool, CGSize)] = [(true, CGSize(width: 60, height: 32)), (false, size), (false, .zero)]
+        for (active, nextSize) in changes {
+            _ = state.update(active: true, size: size)
+            guard let pending = state.submit() else { throw HomeScrollCheck.Failure("Missing pre-change wave ownership") }
+            _ = state.update(active: active, size: nextSize)
+            try checkWaveMaps(!state.canDraw && !state.complete(pending, succeeded: true) && !state.hasFrame,
+                              "Resize, hide, or detach exposed stale wave resources")
+            _ = state.update(active: true, size: size)
+            try checkWaveMaps(state.canDraw, "A stale completion did not retire the old texture ownership")
+        }
+    }
+
+    private static func rasterizedWave(_ image: CIImage, extent: CGRect, colorSpace: CGColorSpace?, context: CIContext) -> Data {
+        let stride = Int(extent.width) * 4
+        var data = Data(count: stride * Int(extent.height))
+        data.withUnsafeMutableBytes {
+            context.render(image, toBitmap: $0.baseAddress!, rowBytes: stride,
+                           bounds: extent, format: .RGBA8, colorSpace: colorSpace)
+        }
+        return data
+    }
+
+    private static func checkWaveMaps(_ condition: @autoclosure () -> Bool, _ message: String) throws {
+        if !condition() { throw HomeScrollCheck.Failure(message) }
     }
 
     private static func verifyTrackCreditVisibility(_ track: AudioTrack) throws {

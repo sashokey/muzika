@@ -27,8 +27,10 @@ struct WaveHeightField {
     static let height = 48
 
     struct Surface {
-        let height: Data
-        let lighting: Data
+        static let byteCount = WaveHeightField.width * WaveHeightField.height * 4
+
+        fileprivate(set) var height = Data(count: Self.byteCount)
+        fileprivate(set) var lighting = Data(count: Self.byteCount)
     }
 
     private struct Coordinate {
@@ -49,6 +51,7 @@ struct WaveHeightField {
     private var velocity = SIMD3<Double>.zero
     private var phase = 0.0
     private var elevations = [Double](repeating: 0, count: width * height)
+    private var surface = Surface()
 
     mutating func samples(spectrum: [Float], delta: TimeInterval, crest: SIMD3<Double>, reflection: SIMD3<Double>) -> Surface? {
         let response = 4.5
@@ -78,24 +81,22 @@ struct WaveHeightField {
         guard energy > 0.001 else { return nil }
 
         let amplitude = energy / (0.35 + energy) * 0.225
-        let pixelCount = Self.width * Self.height
         let sine = sin(phase) * amplitude
         let cosine = cos(phase) * amplitude
         for (index, coordinate) in Self.coordinates.enumerated() {
             elevations[index] = coordinate.sine * cosine - coordinate.cosine * sine
         }
 
-        var height = Data(count: pixelCount * 4)
-        var lighting = Data(count: pixelCount * 4)
-        height.withUnsafeMutableBytes { heightBytes in
-            lighting.withUnsafeMutableBytes { lightBytes in
-                writeSurface(elevations, crest: crest, reflection: reflection, height: heightBytes, lighting: lightBytes)
+        let elevations = elevations
+        surface.height.withUnsafeMutableBytes { heightBytes in
+            surface.lighting.withUnsafeMutableBytes { lightBytes in
+                Self.writeSurface(elevations, crest: crest, reflection: reflection, height: heightBytes, lighting: lightBytes)
             }
         }
-        return Surface(height: height, lighting: lighting)
+        return surface
     }
 
-    private func writeSurface(
+    private static func writeSurface(
         _ elevations: [Double], crest: SIMD3<Double>, reflection: SIMD3<Double>,
         height: UnsafeMutableRawBufferPointer, lighting: UnsafeMutableRawBufferPointer
     ) {
@@ -138,6 +139,24 @@ struct WaveHeightField {
 struct WaveScene {
     static let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
 
+    struct Maps {
+        let height: CIImage
+        let lighting: CIImage
+
+        init(height: CIImage, lighting: CIImage) {
+            self.height = height
+            self.lighting = lighting
+        }
+
+        init(_ surface: WaveHeightField.Surface) {
+            let width = WaveHeightField.width
+            let size = CGSize(width: width, height: WaveHeightField.height)
+            height = CIImage(bitmapData: surface.height, bytesPerRow: width * 4, size: size, format: .RGBA8, colorSpace: nil)
+            lighting = CIImage(bitmapData: surface.lighting, bytesPerRow: width * 4, size: size,
+                               format: .RGBA8, colorSpace: WaveScene.colorSpace)
+        }
+    }
+
     private var heightField = WaveHeightField()
     private var cachedPalette: WavePalette?
     private var cachedExtent: CGRect = .zero
@@ -152,24 +171,22 @@ struct WaveScene {
         )
     }
 
-    mutating func frame(palette: WavePalette, spectrum: [Float], delta: TimeInterval, extent: CGRect) -> CIImage {
+    mutating func frame(palette: WavePalette, spectrum: [Float], delta: TimeInterval, extent: CGRect,
+                        uploadMaps: (WaveHeightField.Surface) -> Maps? = { _ in nil }) -> CIImage {
         let base = background(palette: palette, extent: extent)
         guard let surface = heightField.samples(
             spectrum: spectrum, delta: delta, crest: palette.crest, reflection: palette.reflection
         ) else { return base }
 
+        let maps = uploadMaps(surface) ?? Maps(surface)
         let width = WaveHeightField.width
         let height = WaveHeightField.height
         let longestSide = max(extent.width, extent.height)
         let softening = longestSide / 120
         let padding = (softening * 4).rounded(.up)
         let textureSide = longestSide + 2 * padding
-        let size = CGSize(width: width, height: height)
         let scale = CGAffineTransform(scaleX: extent.width / CGFloat(width), y: extent.height / CGFloat(height))
-        let map = CIImage(
-            bitmapData: surface.height, bytesPerRow: width * 4, size: size,
-            format: .RGBA8, colorSpace: nil
-        ).clampedToExtent()
+        let map = maps.height.clampedToExtent()
             .transformed(by: scale)
             .transformed(by: CGAffineTransform(translationX: padding, y: padding))
             .applyingGaussianBlur(sigma: softening)
@@ -180,10 +197,7 @@ struct WaveScene {
         glass.textureImage = map
         glass.center = CGPoint(x: -padding, y: -padding)
         glass.scale = Float(min(extent.width, extent.height)) * 15
-        let shading = CIImage(
-            bitmapData: surface.lighting, bytesPerRow: width * 4, size: size,
-            format: .RGBA8, colorSpace: Self.colorSpace
-        ).clampedToExtent().transformed(by: scale)
+        let shading = maps.lighting.clampedToExtent().transformed(by: scale)
             .applyingGaussianBlur(sigma: longestSide / 180)
         return shading.composited(over: glass.outputImage ?? base).cropped(to: extent)
     }

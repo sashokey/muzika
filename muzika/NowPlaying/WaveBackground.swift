@@ -39,13 +39,19 @@ struct WaveBackground: NSViewRepresentable {
 }
 
 struct WavePresentation {
+    struct Submission: Equatable {
+        fileprivate let generation: UInt64
+        fileprivate let sequence: UInt64
+    }
+
     private(set) var size: CGSize = .zero
     private(set) var hasFrame = false
     private var active = false
-    private var rendering = false
+    private var inFlight: Submission?
     private var generation: UInt64 = 0
+    private var sequence: UInt64 = 0
 
-    var canDraw: Bool { active && !rendering && size != .zero }
+    var canDraw: Bool { active && inFlight == nil && size != .zero }
 
     mutating func update(active: Bool, size: CGSize) -> Bool {
         guard self.active != active || self.size != size else { return false }
@@ -60,14 +66,18 @@ struct WavePresentation {
         hasFrame = false
     }
 
-    mutating func submit() -> UInt64 {
-        rendering = true
-        return generation
+    mutating func submit() -> Submission? {
+        guard canDraw else { return nil }
+        sequence &+= 1
+        let submission = Submission(generation: generation, sequence: sequence)
+        inFlight = submission
+        return submission
     }
 
-    mutating func complete(_ frame: UInt64, succeeded: Bool) -> Bool {
-        rendering = false
-        guard frame == generation else { return false }
+    mutating func complete(_ frame: Submission, succeeded: Bool) -> Bool {
+        guard inFlight == frame else { return false }
+        inFlight = nil
+        guard frame.generation == generation else { return false }
         hasFrame = succeeded
         return succeeded
     }
@@ -88,10 +98,14 @@ private final class WaveMetalView: MTKView, MTKViewDelegate {
     private static let opacityAnimationKey = "waveOpacity"
     private let queue: any MTLCommandQueue
     private lazy var imageContext = CIContext(mtlCommandQueue: queue, options: [.cacheIntermediates: false])
+    private lazy var mapTextures: WaveMapTextures? = {
+        guard preferredFramesPerSecond == WaveClock.playerFramesPerSecond, let device else { return nil }
+        return WaveMapTextures(device: device)
+    }()
     private var clock: WaveClock
     private var scene = WaveScene()
     private var presentation = WavePresentation()
-    private var pendingFrame: (drawable: any CAMetalDrawable, image: CIImage)?
+    private var pendingFrame: (submission: WavePresentation.Submission, drawable: any CAMetalDrawable, image: CIImage)?
     private var presentedImage: CIImage?
 
     init(device: any MTLDevice, queue: any MTLCommandQueue, framesPerSecond: Int) {
@@ -158,20 +172,24 @@ private final class WaveMetalView: MTKView, MTKViewDelegate {
               let elapsed = clock.delta(at: ProcessInfo.processInfo.systemUptime) else { return }
         let size = presentation.size
         let extent = CGRect(origin: .zero, size: size)
-        let frame = scene.frame(palette: palette, spectrum: spectrum(), delta: elapsed, extent: extent)
+        let textures = mapTextures
+        let frame = scene.frame(palette: palette, spectrum: spectrum(), delta: elapsed, extent: extent) {
+            textures?.upload($0)
+        }
         guard frame !== presentedImage,
               let buffer = queue.makeCommandBuffer(),
               let drawable = view.currentDrawable,
               drawable.texture.width == Int(size.width),
-              drawable.texture.height == Int(size.height) else { return }
+              drawable.texture.height == Int(size.height),
+              let submission = presentation.submit() else { return }
 
-        let generation = presentation.submit()
-        pendingFrame = (drawable, frame)
+        pendingFrame = (submission, drawable, frame)
         imageContext.render(frame, to: drawable.texture, commandBuffer: buffer, bounds: extent, colorSpace: WaveScene.colorSpace)
-        buffer.addCompletedHandler { [weak self] completed in
+        buffer.addCompletedHandler { [weak self, textures] completed in
             let succeeded = completed.status == .completed
+            defer { withExtendedLifetime(textures) {} }
             Task { @MainActor [weak self] in
-                self?.present(generation: generation, succeeded: succeeded)
+                self?.present(submission, succeeded: succeeded)
             }
         }
         buffer.commit()
@@ -230,13 +248,13 @@ private final class WaveMetalView: MTKView, MTKViewDelegate {
         CATransaction.commit()
     }
 
-    private func present(generation: UInt64, succeeded: Bool) {
-        guard let frame = pendingFrame else { return }
+    private func present(_ submission: WavePresentation.Submission, succeeded: Bool) {
+        guard let frame = pendingFrame, frame.submission == submission else { return }
         pendingFrame = nil
         updatePresentation()
         let valid = succeeded && frame.drawable.layer === layer
         let revealingFirstFrame = !presentation.hasFrame
-        guard presentation.complete(generation, succeeded: valid) else { return }
+        guard presentation.complete(submission, succeeded: valid) else { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         frame.drawable.present()

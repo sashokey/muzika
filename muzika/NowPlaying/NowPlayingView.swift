@@ -211,10 +211,12 @@ struct NowPlayingView: View {
     }
 
     private func fullTimeAndFormat(_ track: AudioTrack) -> some View {
-        let position = editingTime ?? state.playback.position
+        let labels = state.playback.timeLabels
+        let elapsedPreview = editingTime.map(PlaybackTimeLabels.displayedSecond)
+        let remainingPreview = editingTime.map { PlaybackTimeLabels.displayedSecond(track.duration - $0) }
         let hoverOutset = CGSize(width: 6, height: 3)
         return HStack {
-            Text(elapsedLabel(position)).monospacedDigit()
+            NowPlayingTimeLabel(labels: labels, remaining: false, preview: elapsedPreview)
             Spacer(minLength: 2)
             Button {
                 presentingAudioInfo.toggle()
@@ -263,7 +265,7 @@ struct NowPlayingView: View {
             .padding(.horizontal, -hoverOutset.width)
             .padding(.vertical, -hoverOutset.height)
             Spacer(minLength: 2)
-            Text("-" + elapsedLabel(max(0, track.duration - position))).monospacedDigit()
+            NowPlayingTimeLabel(labels: labels, remaining: true, preview: remainingPreview)
         }
         .font(.caption)
         .foregroundStyle(.secondary)
@@ -341,5 +343,16 @@ struct NowPlayingView: View {
     private struct PlaybackPresentation: Hashable {
         let trackID: String
         let panel: PlayerPanel?
+    }
+}
+
+private struct NowPlayingTimeLabel: View {
+    let labels: PlaybackTimeLabels
+    let remaining: Bool
+    let preview: Int?
+
+    var body: some View {
+        let seconds = preview ?? (remaining ? labels.remainingSecond : labels.elapsedSecond)
+        Text((remaining ? "-" : "") + elapsedLabel(seconds)).monospacedDigit()
     }
 }

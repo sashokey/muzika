@@ -32,6 +32,8 @@ final class PlaybackController {
     private var queueState = PlaybackQueue()
     private(set) var currentEntryID: UUID?
     private(set) var position = 0.0
+    private(set) var seekRevision: UInt64 = 0
+    let timeLabels = PlaybackTimeLabels()
     private(set) var playing = false
     private(set) var playbackError: String?
 
@@ -51,6 +53,8 @@ final class PlaybackController {
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let mode: PCMPlayback.Mode
     @ObservationIgnored private var transport: (any PlaybackTransport)?
+    @ObservationIgnored private var transportTransition: (entry: QueueEntry, failures: Set<UUID>)?
+    @ObservationIgnored private var inheritedTransportFailures: Set<UUID> = []
     @ObservationIgnored private var ticker: Task<Void, Never>?
     @ObservationIgnored private var playingOccurrenceStarted = false
     @ObservationIgnored private var endedOccurrence = false
@@ -61,6 +65,9 @@ final class PlaybackController {
     @ObservationIgnored private var didDismiss = false
     @ObservationIgnored private var reportedRendering = false
 
+    private static let sharedPCMCodecs: Set<String> = [
+        "AAC", "AIF", "AIFC", "AIFF", "ALAC", "CAF", "FLAC", "MP3", "PCM", "WAV", "WAVE",
+    ]
     private static let settingsKey = "muzika.playback.settings.v1"
     private static let sessionKey = "muzika.playback.session.v1"
 
@@ -144,7 +151,13 @@ final class PlaybackController {
             guard gaplessEnabled != newValue else { return }
             gaplessEnabled = newValue
             saveSettings()
-            reloadTransport()
+            (transport as? PCMPlayback)?.setPrimesSuccessor(newValue)
+            guard let current, let transport else { return }
+            if usesPCM(for: current) != (transport is PCMPlayback) {
+                reloadTransport()
+            } else {
+                notifyNowPlaying()
+            }
         }
     }
 
@@ -184,11 +197,12 @@ final class PlaybackController {
         } else {
             if current == nil, didDismiss { restore() }
             guard let index = currentIndex else { return }
-            let duration = current?.duration ?? 0
-            if endedOccurrence || (duration.isFinite && duration > 0 && livePosition >= duration) {
+            if endedOccurrence {
                 load(queue[index], at: 0, start: true)
             } else if transport?.livePosition == nil {
-                load(queue[index], at: position, start: true, newOccurrence: false)
+                let duration = current?.duration ?? 0
+                let atEnd = duration.isFinite && duration > 0 && position >= duration
+                load(queue[index], at: atEnd ? 0 : position, start: true, newOccurrence: atEnd)
             } else {
                 playbackError = nil
                 playing = true
@@ -237,7 +251,7 @@ final class PlaybackController {
         transport?.reset()
         current = nil
         currentEntryID = nil
-        position = 0
+        updatePosition(0)
         queueState = PlaybackQueue()
         didDismiss = true
         playbackError = nil
@@ -319,7 +333,7 @@ final class PlaybackController {
 
         if let id = currentEntryID, let retained = byID[id] {
             current = retained.track
-            position = livePosition
+            updatePosition(livePosition)
             if pausedForRemoval, resumed { transport?.play() }
             queueChanged()
             return
@@ -401,7 +415,7 @@ final class PlaybackController {
     private func pause() {
         guard playing else { return }
         transport?.pause()
-        position = livePosition
+        updatePosition(livePosition)
         playing = false
         updateSpectrumRequests()
         flushHistory()
@@ -411,7 +425,7 @@ final class PlaybackController {
 
     func flush() {
         transport?.poll()
-        position = livePosition
+        updatePosition(livePosition)
         flushHistory()
         saveSession()
     }
@@ -431,7 +445,7 @@ final class PlaybackController {
         transport?.reset()
         current = nil
         currentEntryID = nil
-        position = 0
+        updatePosition(0)
         playing = false
         playbackError = nil
         didDismiss = false
@@ -441,14 +455,17 @@ final class PlaybackController {
 
     private func load(
         _ entry: QueueEntry, at seconds: Double, start: Bool,
-        newOccurrence: Bool = true, ended: Bool = false
+        newOccurrence: Bool = true, ended: Bool = false, carryingFailures: Set<UUID> = []
     ) {
         transport?.pause()
         flushHistory()
         transport?.reset()
+        transportTransition = nil
+        inheritedTransportFailures = carryingFailures
         current = library.track(id: entry.track.id) ?? entry.track
         currentEntryID = entry.id
-        position = boundedPosition(seconds)
+        updatePosition(boundedPosition(seconds))
+        seekRevision &+= 1
         playing = false
         playbackError = nil
         didDismiss = false
@@ -474,14 +491,20 @@ final class PlaybackController {
     }
 
     private func prepareEngine() throws -> any PlaybackTransport {
-        if let transport { return transport }
-        let engine: any PlaybackTransport = if gaplessEnabled || mode == .offline {
-            try PCMPlayback(mode: mode, spatial: spatialEnabled)
+        let usePCM = current.map(usesPCM(for:)) ?? true
+        if let transport, usePCM == (transport is PCMPlayback) {
+            (transport as? PCMPlayback)?.setPrimesSuccessor(gaplessEnabled)
+            return transport
+        }
+        let engine: any PlaybackTransport = if usePCM {
+            try PCMPlayback(mode: mode, spatial: spatialEnabled, primesSuccessor: gaplessEnabled)
         } else {
             QueuePlayback(spatial: spatialEnabled)
         }
         engine.volume = outputVolume
-        engine.successor = { [weak self] id, failures in self?.successor(after: id, excluding: failures) }
+        engine.successor = { [weak self] id, failures in
+            self?.successor(after: id, excluding: failures, usingPCM: usePCM)
+        }
         engine.onAdvance = { [weak self] id, time in self?.advance(entryID: id, seconds: time) }
         engine.onTransition = { [weak self] id in self?.transition(to: id) }
         engine.onEnd = { [weak self] in self?.ended() }
@@ -496,8 +519,25 @@ final class PlaybackController {
         return PCMPlayback.Source(id: entry.id, url: track.url, lease: lease)
     }
 
-    private func successor(after id: UUID, excluding failures: Set<UUID>) -> PCMPlayback.Source? {
-        queueState.successor(after: id, repeatMode: repeatMode, excluding: failures, resolve: resolve)
+    private func usesPCM(for track: AudioTrack) -> Bool {
+        if gaplessEnabled || mode == .offline { return true }
+        guard let channels = track.channels, (1...Int(PCMStreamFormat.channels)).contains(channels),
+              let sampleRate = track.sampleRate, sampleRate > 0, sampleRate <= PCMStreamFormat.sampleRate else { return false }
+        return Self.sharedPCMCodecs.contains(track.codec)
+    }
+
+    private func successor(after id: UUID, excluding failures: Set<UUID>, usingPCM: Bool) -> PCMPlayback.Source? {
+        let excluded = failures.union(inheritedTransportFailures)
+        transportTransition = nil
+        let source: PCMPlayback.Source? = queueState.successor(after: id, repeatMode: repeatMode, excluding: excluded) { entry in
+            guard let source = resolve(entry) else { return nil }
+            let track = library.track(id: entry.track.id) ?? entry.track
+            if usesPCM(for: track) != usingPCM {
+                transportTransition = (entry, excluded)
+            }
+            return source
+        }
+        return transportTransition == nil ? source : nil
     }
 
     private func transition(to id: UUID) {
@@ -505,7 +545,8 @@ final class PlaybackController {
         flushHistory()
         current = library.track(id: entry.track.id) ?? entry.track
         currentEntryID = id
-        position = livePosition
+        updatePosition(livePosition)
+        seekRevision &+= 1
         playbackError = nil
         playingOccurrenceStarted = false
         endedOccurrence = false
@@ -516,6 +557,7 @@ final class PlaybackController {
     private func advance(entryID: UUID, seconds: Double) {
         guard currentEntryID == entryID, let current, seconds > 0 else { return }
         if !playingOccurrenceStarted {
+            inheritedTransportFailures.removeAll()
             playingOccurrenceStarted = true
             onTrackStarted?(current)
         }
@@ -531,8 +573,14 @@ final class PlaybackController {
     }
 
     private func ended() {
+        if let handoff = transportTransition, queueState.index(of: handoff.entry.id) != nil {
+            load(handoff.entry, at: 0, start: playing, carryingFailures: handoff.failures)
+            return
+        }
+        transportTransition = nil
+        inheritedTransportFailures.removeAll()
         flushHistory()
-        position = boundedPosition(transport?.livePosition ?? current?.duration ?? position)
+        updatePosition(boundedPosition(transport?.livePosition ?? current?.duration ?? position))
         playing = false
         updateSpectrumRequests()
         endedOccurrence = true
@@ -560,7 +608,7 @@ final class PlaybackController {
 
     private func tick() {
         transport?.poll()
-        if playing { position = livePosition }
+        if playing { updatePosition(livePosition) }
         if reportedRendering != isRendering { notifyNowPlaying() }
         let now = ContinuousClock.now
         if playing, now - lastAutosave >= .seconds(3) {
@@ -572,6 +620,11 @@ final class PlaybackController {
     private func notifyNowPlaying() {
         reportedRendering = isRendering
         onNowPlayingChange?()
+    }
+
+    private func updatePosition(_ seconds: Double) {
+        position = seconds
+        timeLabels.update(position: seconds, duration: current?.duration ?? 0)
     }
 
     private func boundedPosition(_ seconds: Double) -> Double {

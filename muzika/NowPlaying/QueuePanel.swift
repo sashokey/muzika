@@ -12,11 +12,13 @@ struct QueuePanel: View {
     private static let artworkPageSize = 8
     private static let artworkLookahead = 32
 
+    private var leadingListInset: CGFloat { layoutDirection == .leftToRight ? 8 : 9 }
+    private var trailingListInset: CGFloat { layoutDirection == .leftToRight ? 9 : 8 }
+
     var body: some View {
         let upcoming = visibleQueue
         let prefetch = artworkWindow(in: upcoming)
         let hasCurrent = playback.current != nil
-        let leftToRight = layoutDirection == .leftToRight
         VStack(alignment: .leading, spacing: 14) {
             HStack {
                 Text("Up Next")
@@ -45,8 +47,8 @@ struct QueuePanel: View {
                             QueueTrackRow(library: library, track: entry.track) {
                                 playback.select(entry)
                             }
-                            .listRowInsets(.leading, leftToRight ? -8 : -9)
-                            .listRowInsets(.trailing, leftToRight ? -9 : -8)
+                            .listRowInsets(.leading, -leadingListInset)
+                            .listRowInsets(.trailing, -trailingListInset)
                             .contextMenu {
                                 Button("Play") { playback.select(entry) }
                                 Button("Move up") { move(entry, delta: -1) }
@@ -160,7 +162,8 @@ struct QueuePanel: View {
                 Rectangle()
                     .fill(.black)
                     .padding(.vertical, -4)
-                    .padding(.horizontal, -8 - pixelLength)
+                    .padding(.leading, -leadingListInset - pixelLength)
+                    .padding(.trailing, -trailingListInset - pixelLength)
                     .blendMode(.destinationOut)
             }
     }

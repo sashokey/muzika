@@ -37,6 +37,10 @@ final class PCMPlayback: PlaybackTransport {
     private let player: AVAudioPlayerNode?
     private let spatialOutput: SpatialPCMOutput?
     private let mode: Mode
+    private var primesSuccessor: Bool
+    private var renderGeneration: UInt64 = 0
+    private var outputStartFrame: AVAudioFramePosition = 0
+    private var completedFrame: AVAudioFramePosition = 0
     private let spectrumMailbox = SpectrumMailbox()
     private lazy var analyzer = FrequencySpectrum(mailbox: spectrumMailbox)
     private lazy var audioInfoAnalyzer = AudioInfoSpectrum()
@@ -66,8 +70,9 @@ final class PCMPlayback: PlaybackTransport {
     var onEnd: (() -> Void)?
     var onError: ((UUID, Error) -> Void)?
 
-    init(mode: Mode = .realtime, spatial: Bool = false) throws {
+    init(mode: Mode = .realtime, spatial: Bool = false, primesSuccessor: Bool = true) throws {
         self.mode = mode
+        self.primesSuccessor = primesSuccessor
         if mode == .realtime, spatial {
             spatialOutput = SpatialPCMOutput()
             engine = nil
@@ -146,9 +151,10 @@ final class PCMPlayback: PlaybackTransport {
     }
 
     func audioInfoSpectrum() -> [Float] {
-        guard audioInfoEnabled, let frame = audioInfoFrame,
-              let trackStart = audioInfoBlocks.first(where: { $0.start <= frame && frame < $0.end })?.trackStart else {
-            return []
+        guard audioInfoEnabled, requestedPlayback else { return [] }
+        guard let frame = audioInfoFrame else { return audioInfoAnalyzer.read { _, _ in .retry } }
+        guard let trackStart = audioInfoBlocks.first(where: { $0.start <= frame && frame < $0.end })?.trackStart else {
+            return audioInfoAnalyzer.read { _, _ in .missing }
         }
         if audioInfoTrackStart != trackStart {
             audioInfoAnalyzer.reset()
@@ -183,7 +189,8 @@ final class PCMPlayback: PlaybackTransport {
         let latency = player.outputPresentationLatency
         let offset = latency.isFinite ? min(0.5, max(0, latency)) : 0
         let position = Double(time.sampleTime) / time.sampleRate + (now - rendered) - offset
-        return AVAudioFramePosition(min(Double(scheduledFrame), max(0, position * PCMStreamFormat.sampleRate)))
+        let frame = AVAudioFramePosition(max(0, position * PCMStreamFormat.sampleRate))
+        return min(scheduledFrame, outputStartFrame + frame)
     }
 
     var isRendering: Bool {
@@ -198,21 +205,25 @@ final class PCMPlayback: PlaybackTransport {
 
     private var renderedFrame: AVAudioFramePosition {
         guard started else { return reportedFrame }
+        if outputInterrupted { return reportedFrame }
         if let spatialOutput {
-            return min(scheduledFrame, max(reportedFrame, spatialOutput.renderedFrame ?? reportedFrame))
+            let frame = outputStartFrame + (spatialOutput.renderedFrame ?? 0)
+            return min(scheduledFrame, max(reportedFrame, frame))
         }
         if mode == .offline, let engine {
-            return min(scheduledFrame, max(reportedFrame, engine.manualRenderingSampleTime - manualStartFrame))
+            let frame = outputStartFrame + engine.manualRenderingSampleTime - manualStartFrame
+            return min(scheduledFrame, max(reportedFrame, frame))
         }
         guard let nodeTime = player?.lastRenderTime, nodeTime.isSampleTimeValid,
               let time = player?.playerTime(forNodeTime: nodeTime), time.isSampleTimeValid,
-              time.sampleRate > 0 else { return reportedFrame }
+              time.sampleRate > 0 else { return max(reportedFrame, completedFrame) }
         let sample = AVAudioFramePosition(Double(time.sampleTime) * PCMStreamFormat.sampleRate / time.sampleRate)
-        return min(scheduledFrame, max(reportedFrame, sample))
+        return min(scheduledFrame, max(reportedFrame, completedFrame, outputStartFrame + sample))
     }
 
     var readyForOfflineRender: Bool {
-        player?.isPlaying == true && (streamEnded || scheduledFrame - renderedFrame >= 512)
+        player?.isPlaying == true && (streamEnded || scheduledFrame - renderedFrame >= 512 ||
+                                      (!primesSuccessor && segments.last?.finalFrame != nil))
     }
 
     func render(_ frameCount: AVAudioFrameCount) throws -> AVAudioPCMBuffer {
@@ -237,6 +248,7 @@ final class PCMPlayback: PlaybackTransport {
     }
 
     func pause() {
+        if recoverInterruptedOutput(play: false) { return }
         requestedPlayback = false
         player?.pause()
         spatialOutput?.pause()
@@ -248,9 +260,8 @@ final class PCMPlayback: PlaybackTransport {
         requestedPlayback = false
         pendingRead?.cancel()
         pendingRead = nil
-        player?.stop()
+        resetOutputTimeline(startingAt: 0)
         if mode == .realtime, engine?.isRunning == true { engine?.stop() }
-        spatialOutput?.reset()
         if tapInstalled || spatialSpectrumEnabled { analyzer.reset() }
         if audioInfoEnabled { audioInfoAnalyzer.reset() }
         audioInfoBlocks.removeAll(keepingCapacity: true)
@@ -260,17 +271,16 @@ final class PCMPlayback: PlaybackTransport {
         segments.removeAll()
         streamEnded = false
         failed.removeAll()
-        started = false
         scheduledFrame = 0
         reportedFrame = 0
         completedPosition = nil
     }
 
-    func refreshSuccessor() {
-        updateRenderedProgress()
-        guard let current = segments.first else { return }
-        let candidate = successor?(current.source.id, failed)
-        if segments.count > 1, segments[1].source.id != candidate?.id {
+    func setPrimesSuccessor(_ enabled: Bool) {
+        guard primesSuccessor != enabled else { return }
+        if !enabled, segments.count > 1 { updateRenderedProgress() }
+        primesSuccessor = enabled
+        if !enabled, segments.count > 1, let current = segments.first {
             begin(current.source, position: livePosition ?? current.initialPosition, play: requestedPlayback)
             return
         }
@@ -278,14 +288,31 @@ final class PCMPlayback: PlaybackTransport {
         fill()
     }
 
-    func poll() {
-        if requestedPlayback || started { updateRenderedProgress() }
-        if mode == .realtime, requestedPlayback, started, engine?.isRunning == false,
-           let current = segments.first {
-            begin(current.source, position: livePosition ?? current.initialPosition, play: true)
-        } else {
-            fill()
+    func refreshSuccessor() {
+        guard let current = segments.first else { return }
+        streamEnded = false
+        if segments.count > 1, segments[1].source.id != successor?(current.source.id, failed)?.id {
+            begin(current.source, position: livePosition ?? current.initialPosition, play: requestedPlayback)
+            return
         }
+        updateRenderedProgress()
+        fill()
+    }
+
+    func poll() {
+        if recoverInterruptedOutput(play: true) { return }
+        if requestedPlayback || started { updateRenderedProgress() }
+        fill()
+    }
+
+    private var outputInterrupted: Bool {
+        mode == .realtime && requestedPlayback && started && engine?.isRunning == false
+    }
+
+    private func recoverInterruptedOutput(play: Bool) -> Bool {
+        guard outputInterrupted, let current = segments.first else { return false }
+        begin(current.source, position: livePosition ?? current.initialPosition, play: play)
+        return true
     }
 
     private func updateRenderedProgress() {
@@ -330,12 +357,17 @@ final class PCMPlayback: PlaybackTransport {
               var segment = segments.last, scheduledFrame - renderedFrame < Self.bufferedFrames else { return }
         if segment.finalFrame != nil {
             guard segments.count < 2 else { return }
+            if !primesSuccessor {
+                guard hasDrained(segment) else { return }
+                updateRenderedProgress()
+            }
             guard let next = successor?(segment.source.id, failed) else {
                 streamEnded = true
                 startIfReady()
                 updateRenderedProgress()
                 return
             }
+            if !primesSuccessor { resetOutputTimeline(startingAt: scheduledFrame) }
             segment = Segment(source: next, startFrame: scheduledFrame, position: 0)
             segments.append(segment)
         }
@@ -374,7 +406,7 @@ final class PCMPlayback: PlaybackTransport {
         case .success(let chunk?):
             do {
                 if let spatialOutput {
-                    if try !spatialOutput.enqueue(chunk.buffer, at: scheduledFrame) {
+                    if try !spatialOutput.enqueue(chunk.buffer, at: scheduledFrame - outputStartFrame) {
                         updateRenderedProgress()
                         if let current = segments.first {
                             begin(current.source, position: livePosition ?? current.initialPosition, play: requestedPlayback)
@@ -383,7 +415,7 @@ final class PCMPlayback: PlaybackTransport {
                     }
                     if spatialSpectrumEnabled { spatialSpectrumFrames.append((scheduledFrame, chunk.buffer)) }
                 } else {
-                    player?.scheduleBuffer(chunk.buffer, at: nil, options: [], completionHandler: nil)
+                    schedule(chunk.buffer)
                 }
                 audioInfoBlocks.append(SpectrumBlock(start: scheduledFrame, trackStart: segment.startFrame, buffer: chunk.buffer))
                 scheduledFrame += Int64(chunk.buffer.frameLength)
@@ -395,6 +427,10 @@ final class PCMPlayback: PlaybackTransport {
         case .success(nil):
             segment.finalFrame = scheduledFrame
             segment.decoder = nil
+            if scheduledFrame == segment.startFrame, segments.count > 1 {
+                failed.insert(segment.source.id)
+                segments.removeLast()
+            }
         case .failure(let error):
             failed.insert(segment.source.id)
             onError?(segment.source.id, error)
@@ -409,10 +445,47 @@ final class PCMPlayback: PlaybackTransport {
         fill()
     }
 
+    private func hasDrained(_ segment: Segment) -> Bool {
+        guard let final = segment.finalFrame else { return false }
+        if final == segment.startFrame { return true }
+        guard renderedFrame >= final else { return false }
+        return mode != .realtime || player == nil || completedFrame >= final
+    }
+
+    private func resetOutputTimeline(startingAt frame: AVAudioFramePosition) {
+        renderGeneration &+= 1
+        outputStartFrame = frame
+        completedFrame = frame
+        started = false
+        player?.stop()
+        spatialOutput?.reset()
+    }
+
+    private func schedule(_ buffer: AVAudioPCMBuffer) {
+        guard let player else { return }
+        if mode == .offline {
+            player.scheduleBuffer(buffer, at: nil, options: [], completionHandler: nil)
+            return
+        }
+        let generation = renderGeneration
+        let end = scheduledFrame + Int64(buffer.frameLength)
+        player.scheduleBuffer(buffer, at: nil, options: [], completionCallbackType: .dataPlayedBack) { @Sendable [weak self] type in
+            guard type == .dataPlayedBack else { return }
+            Task { @MainActor [weak self] in self?.bufferDidPlay(through: end, generation: generation) }
+        }
+    }
+
+    private func bufferDidPlay(through frame: AVAudioFramePosition, generation: UInt64) {
+        guard generation == renderGeneration, started, !outputInterrupted else { return }
+        completedFrame = max(completedFrame, frame)
+        if !primesSuccessor { fill() }
+    }
+
     private func startIfReady() {
         guard requestedPlayback, player?.isPlaying != true, spatialOutput?.isPlaying != true else { return }
         let hasSamples = scheduledFrame > renderedFrame
-        let enough = started || scheduledFrame >= Self.startupFrames || streamEnded || segments.count > 1
+        let enough = started || scheduledFrame - outputStartFrame >= Self.startupFrames || streamEnded ||
+            (primesSuccessor ? segments.count > 1 : segments.last?.finalFrame != nil)
         guard hasSamples, enough else {
             if streamEnded, !hasSamples {
                 finish()

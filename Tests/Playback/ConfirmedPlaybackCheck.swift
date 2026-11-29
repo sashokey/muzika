@@ -1,0 +1,468 @@
+import AppKit
+import AVFAudio
+import Foundation
+
+@MainActor
+enum ConfirmedPlaybackTrace {
+    struct Submission {
+        let id: UUID
+        let start: Int64
+        let end: Int64
+        let renderFrame: Int64
+        let outputStart: Int64
+        let firstSample: Float
+        let lastSample: Float
+        let completedFrame: Int64?
+    }
+
+    private(set) static var submissions: [Submission] = []
+    private(set) static var finalFrames: [UUID: Int64] = [:]
+    private static var completedFrame: Int64?
+    static var heldSourceID: UUID?
+    static private(set) var waitingForSource: UUID?
+    static var successorClockID: UUID?
+    static var onSuccessorStart: ((UUID) -> Void)?
+
+    static func waitIfHeld(_ id: UUID) async {
+        guard heldSourceID == id else { return }
+        waitingForSource = id
+        defer { waitingForSource = nil }
+        while heldSourceID == id, !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    static func reset() {
+        submissions.removeAll()
+        finalFrames.removeAll()
+        completedFrame = nil
+    }
+
+    static func submit(_ id: UUID, start: Int64, buffer: AVAudioPCMBuffer, renderFrame: Int64, outputStart: Int64) {
+        let frames = Int(buffer.frameLength)
+        guard frames > 0, let samples = buffer.floatChannelData?[0] else { return }
+        submissions.append(Submission(
+            id: id, start: start, end: start + Int64(frames), renderFrame: renderFrame, outputStart: outputStart,
+            firstSample: samples[0], lastSample: samples[frames - 1], completedFrame: completedFrame))
+    }
+
+    static func final(_ id: UUID, frame: Int64) { finalFrames[id] = frame }
+
+    static func completed(_ frame: Int64) {
+        completedFrame = max(completedFrame ?? frame, frame)
+    }
+}
+
+@main
+@MainActor
+private enum ConfirmedPlaybackCheck {
+    struct Failure: LocalizedError {
+        let message: String
+        var errorDescription: String? { message }
+    }
+
+    final class Defaults: UserDefaults, @unchecked Sendable {
+        private var values: [String: Any] = [:]
+
+        override func object(forKey key: String) -> Any? { values[key] }
+        override func data(forKey key: String) -> Data? { values[key] as? Data }
+        override func set(_ value: Any?, forKey key: String) { values[key] = value }
+    }
+
+    @MainActor
+    final class Fixture {
+        let playback: PlaybackController
+        let history: HistoryStore
+        private(set) var starts: [UUID] = []
+
+        init(directory: URL, gapless: Bool? = nil, spatial: Bool = false) throws {
+            let defaults = Defaults()
+            let oldSettings = """
+            {"volume":0,"shuffle":false,"repeatMode":"off","locked":false,"preventDuplicates":false}
+            """
+            defaults.set(Data(oldSettings.utf8), forKey: "muzika.playback.settings.v1")
+            let library = LibraryStore(storageURL: directory.appending(path: "library.json"))
+            history = HistoryStore(file: directory.appending(path: "history.json"), defaults: defaults)
+            playback = PlaybackController(library: library, defaults: defaults)
+            try require(playback.gapless && !playback.spatialAudio && playback.volume == 0,
+                        "Legacy v1 settings changed defaults or output volume")
+            if let gapless { playback.gapless = gapless }
+            playback.spatialAudio = spatial
+            playback.onTrackStarted = { [weak self] track in
+                guard let self, let id = playback.currentEntryID else { return }
+                starts.append(id)
+                history.started(track)
+            }
+            playback.onListen = { [weak history] track, seconds in history?.listened(track, seconds: seconds) }
+        }
+    }
+
+    static func main() {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+        Task { @MainActor in
+            do {
+                let args = CommandLine.arguments
+                try await run(fullURL: URL(filePath: args[1]), excerptURL: URL(filePath: args[2]),
+                              report: URL(filePath: args[3]), state: URL(filePath: args[4]))
+                exit(0)
+            } catch {
+                FileHandle.standardError.write(Data("FAIL: \(error.localizedDescription)\n".utf8))
+                exit(1)
+            }
+        }
+        app.run()
+    }
+
+    static func run(fullURL: URL, excerptURL: URL, report: URL, state: URL) async throws {
+        let full = try track(fullURL)
+        let excerpt = try track(excerptURL)
+        try require((1...4).contains(excerpt.duration), "The boundary clip must last 1–4 seconds")
+        let corruptURL = state.appending(path: "unreadable-audio.flac")
+        try Data("Not an audio file".utf8).write(to: corruptURL, options: .withoutOverwriting)
+        let corrupt = makeTrack(corruptURL, duration: 2, sampleRate: 44_100, channels: 2)
+        let reviewOnly = ProcessInfo.processInfo.environment["MUZIKA_PLAYBACK_REVIEW_ONLY"] == "1"
+        if reviewOnly {
+            try await reviewPlaybackBoundaries(excerpt, full: full, corrupt: corrupt, report: report, state: state)
+            return
+        }
+        let baseline = ProcessInfo.processInfo.environment["MUZIKA_PLAYBACK_CHARACTERIZE_BASELINE"] == "1"
+        if baseline { try await verifyFormats(excerpt, report: report, state: state, baseline: true) }
+        try await gaplessPolicyUsesOnePCMTransport(full, state: state)
+        if !baseline { try await verifyFormats(excerpt, report: report, state: state, baseline: false) }
+        for gapless in [true, false] {
+            try await successorIsSubmittedAfterDrainWhenDisabled(excerpt, full: full, gapless: gapless, state: state)
+            try await shortAndEmptyTailAdvanceOnce(excerpt, full: full, gapless: gapless, state: state)
+            try await repeatOffStopsAtFinalEOF(excerpt, gapless: gapless, state: state)
+            try await queuedSuccessorChangesHonorTheCurrentQueue(excerpt, full: full, corrupt: corrupt,
+                                                                gapless: gapless, state: state)
+        }
+        try await compatibilityHandoff(excerpt, report: report, state: state)
+        try await reviewPlaybackBoundaries(excerpt, full: full, corrupt: corrupt, report: report, state: state)
+        print("Confirmed playback checks passed")
+    }
+
+    static func gaplessPolicyUsesOnePCMTransport(_ full: AudioTrack, state: URL) async throws {
+        for gapless in [true, false] {
+            let fixture = try makeFixture(in: state, gapless: gapless)
+            let playback = fixture.playback
+            defer { playback.dismiss() }
+            playback.play(full, in: [full])
+            try require(playback.confirmedUsesPCM, "Gapless \(gapless): realtime stereo playback did not use PCM")
+            try await wait("rendering a muted real-time FLAC") { playback.isRendering && playback.livePosition > 0.08 }
+            let occurrence = playback.currentEntryID
+            playback.togglePlayback()
+            let paused = playback.livePosition
+            try await Task.sleep(for: .milliseconds(80))
+            try require(!playback.isRendering && playback.livePosition == paused, "Paused playhead moved")
+            playback.seek(to: 8.24)
+            try require(abs(playback.livePosition - 8.24) < 0.002, "Paused seek did not take effect")
+            playback.togglePlayback()
+            try await wait("resuming from the seek") { playback.livePosition > 8.32 }
+            try require(playback.currentEntryID == occurrence && fixture.starts.count == 1, "Seek duplicated track start")
+        }
+    }
+
+    static func successorIsSubmittedAfterDrainWhenDisabled(_ excerpt: AudioTrack, full: AudioTrack,
+                                                            gapless: Bool, state: URL) async throws {
+        let fixture = try makeFixture(in: state, gapless: gapless)
+        let playback = fixture.playback
+        defer { playback.dismiss() }
+        ConfirmedPlaybackTrace.reset()
+        playback.play(excerpt, in: [excerpt, full])
+        let first = playback.queue[0].id
+        let next = playback.queue[1].id
+        try await wait("first successor submission, Gapless \(gapless)") {
+            ConfirmedPlaybackTrace.submissions.contains { $0.id == next }
+        }
+        guard let submission = ConfirmedPlaybackTrace.submissions.first(where: { $0.id == next }),
+              let final = ConfirmedPlaybackTrace.finalFrames[first],
+              let last = ConfirmedPlaybackTrace.submissions.last(where: { $0.id == first }) else {
+            throw Failure(message: "The boundary trace lacked first or last frames")
+        }
+        try require(last.end == final && last.lastSample.isFinite && submission.firstSample.isFinite,
+                    "Submitted samples did not reach the reported final frame")
+        if gapless {
+            try require(submission.start == final && submission.renderFrame < final,
+                        "Gapless successor was not submitted contiguously before the drain")
+        } else {
+            try require(submission.start == final && submission.outputStart == final && (submission.completedFrame ?? -1) >= final,
+                        "Unprimed successor was submitted before audible completion or without a new timeline")
+        }
+        try await wait("first presented successor frames") { fixture.starts.last == next }
+        try require(fixture.starts == [first, next], "Boundary repeated or missed an occurrence start")
+        playback.flush()
+        try require(fixture.history.events.filter(\.started).count == 2, "Boundary repeated or missed a history start")
+        print("Gapless \(gapless): last frame \(final - 1), successor starts \(submission.start), prior completion \(submission.completedFrame ?? -1)")
+    }
+
+    static func shortAndEmptyTailAdvanceOnce(_ excerpt: AudioTrack, full: AudioTrack,
+                                               gapless: Bool, state: URL) async throws {
+        for tail in [0.12, 0] {
+            let fixture = try makeFixture(in: state, gapless: gapless)
+            let playback = fixture.playback
+            defer { playback.dismiss() }
+            playback.play(excerpt, in: [excerpt, full])
+            let first = playback.queue[0].id
+            let next = playback.queue[1].id
+            playback.seek(to: excerpt.duration - tail)
+            try await wait("advancing from a \(tail) second tail, Gapless \(gapless)") { fixture.starts.last == next }
+            try require(fixture.starts == (tail > 0 ? [first, next] : [next]), "Short or empty tail counted incorrectly")
+        }
+    }
+
+    static func repeatOffStopsAtFinalEOF(_ excerpt: AudioTrack, gapless: Bool, state: URL) async throws {
+        let fixture = try makeFixture(in: state, gapless: gapless)
+        let playback = fixture.playback
+        defer { playback.dismiss() }
+        playback.play(excerpt, in: [excerpt])
+        playback.seek(to: excerpt.duration - 0.12)
+        try await wait("Repeat Off at the final EOF") { !playback.playing }
+        try require(!playback.isRendering && abs(playback.livePosition - excerpt.duration) < 0.03
+                    && fixture.starts.count == 1 && playback.playbackError == nil,
+                    "Repeat Off did not settle at the final EOF")
+
+        for repeatMode in [RepeatMode.one, .all] {
+            playback.repeatMode = repeatMode
+            playback.play(excerpt, in: [excerpt])
+            let occurrence = playback.currentEntryID
+            playback.seek(to: excerpt.duration - 0.12)
+            try await wait("Repeat \(repeatMode) restarted the occurrence") {
+                fixture.starts.filter { $0 == occurrence }.count == 2
+            }
+            try require(playback.playing && playback.currentEntryID == occurrence, "Repeat changed the occurrence ID")
+        }
+    }
+
+    static func queuedSuccessorChangesHonorTheCurrentQueue(_ excerpt: AudioTrack, full: AudioTrack,
+                                                            corrupt: AudioTrack, gapless: Bool, state: URL) async throws {
+        let fixture = try makeFixture(in: state, gapless: gapless)
+        let playback = fixture.playback
+        defer { playback.dismiss() }
+        ConfirmedPlaybackTrace.reset()
+        playback.play(excerpt, in: [excerpt, full, corrupt, full])
+        let first = playback.queue[0].id
+        let retired = playback.queue[1].id
+        let expected = playback.queue[3].id
+        if gapless {
+            try await wait("priming the subsequently retired successor") {
+                ConfirmedPlaybackTrace.submissions.contains { $0.id == retired }
+            }
+            playback.gapless = false
+        } else {
+            try await wait("beginning the current occurrence") { fixture.starts.first == first }
+        }
+        playback.move(from: IndexSet(integer: 2), to: 1)
+        playback.remove(playback.queue[2])
+        playback.seek(to: excerpt.duration - 0.12)
+        try await wait("skipping the corrupt successor and playing the current queue") { fixture.starts.last == expected }
+        try require(fixture.starts == [first, expected] && playback.currentEntryID == expected,
+                    "A stale or failed successor produced a track start")
+    }
+
+    static func reviewPlaybackBoundaries(_ excerpt: AudioTrack, full: AudioTrack, corrupt: AudioTrack,
+                                         report: URL, state: URL) async throws {
+        let highURL = report.appending(path: "media/formats/High-rate.flac")
+        let checks: [(String, () async throws -> Void)] = [
+            ("mixed-route failures", {
+                try await verifyMixedRouteFailuresStop(corrupt, state: state)
+            }),
+            ("route at primed boundary", {
+                if FileManager.default.isReadableFile(atPath: highURL.path) {
+                    try await verifyGaplessToggleAtBoundary(excerpt, highRate: track(highURL), state: state)
+                }
+            }),
+            ("interrupted output completion", {
+                try await verifyInterruptedCompletion(full, state: state)
+            }),
+            ("pause during unprimed handoff", {
+                try await verifyPausedHandoffResumes(excerpt, full: full, state: state)
+            }),
+            ("removal at unprimed boundary", {
+                try await verifyRemovalAtBoundary(excerpt, full: full, state: state)
+            }),
+        ]
+        var failures: [String] = []
+        for (name, check) in checks {
+            do {
+                try await check()
+                print("PASS: \(name)")
+            } catch {
+                failures.append("\(name): \(error.localizedDescription)")
+            }
+        }
+        if !failures.isEmpty { throw Failure(message: failures.joined(separator: "\n")) }
+    }
+
+    static func verifyMixedRouteFailuresStop(_ corrupt: AudioTrack, state: URL) async throws {
+        let otherURL = state.appending(path: "unreadable-high-rate.flac")
+        try Data("Not a high-rate audio file".utf8).write(to: otherURL, options: .withoutOverwriting)
+        let other = makeTrack(otherURL, duration: 2, sampleRate: 96_000, channels: 2)
+        let fixture = try makeFixture(in: state, gapless: false)
+        let playback = fixture.playback
+        defer { playback.dismiss() }
+        playback.repeatMode = .all
+        playback.play(corrupt, in: [corrupt, other])
+        try await wait("stopping after both incompatible-route files failed") { !playback.playing }
+        try require(fixture.starts.isEmpty, "A corrupt file produced a track start")
+    }
+
+    static func verifyGaplessToggleAtBoundary(_ excerpt: AudioTrack, highRate: AudioTrack, state: URL) async throws {
+        let fixture = try makeFixture(in: state, gapless: true)
+        let playback = fixture.playback
+        defer {
+            ConfirmedPlaybackTrace.successorClockID = nil
+            playback.dismiss()
+        }
+        ConfirmedPlaybackTrace.reset()
+        playback.play(excerpt, in: [excerpt, highRate])
+        let successor = playback.queue[1].id
+        try await wait("priming a high-rate successor") {
+            ConfirmedPlaybackTrace.submissions.contains { $0.id == successor }
+        }
+        ConfirmedPlaybackTrace.successorClockID = successor
+        playback.gapless = false
+        ConfirmedPlaybackTrace.successorClockID = nil
+        try require(playback.currentEntryID == successor && !playback.confirmedUsesPCM,
+                    "The newly current high-rate track missed the native route")
+        try await wait("rendering after the boundary route switch") { playback.isRendering }
+    }
+
+    static func verifyInterruptedCompletion(_ full: AudioTrack, state: URL) async throws {
+        let fixture = try makeFixture(in: state, gapless: false)
+        let playback = fixture.playback
+        defer { playback.dismiss() }
+        playback.play(full, in: [full])
+        try await wait("advancing before an output interruption") { playback.isRendering && playback.livePosition > 0.1 }
+        guard let positions = playback.confirmedInterruptOutput() else {
+            throw Failure(message: "The output engine was unavailable for interruption")
+        }
+        try require(positions.after <= positions.before + 0.04, "Discarded scheduled frames advanced the playhead")
+        try await wait("recovering the audio engine") { playback.isRendering && playback.livePosition > positions.before + 0.05 }
+        try require(fixture.starts.count == 1, "An output restart duplicated track history")
+    }
+
+    static func verifyPausedHandoffResumes(_ excerpt: AudioTrack, full: AudioTrack, state: URL) async throws {
+        let fixture = try makeFixture(in: state, gapless: false)
+        let playback = fixture.playback
+        defer {
+            ConfirmedPlaybackTrace.heldSourceID = nil
+            playback.dismiss()
+        }
+        playback.play(excerpt, in: [excerpt, full])
+        let order = playback.queue.map(\.id)
+        ConfirmedPlaybackTrace.heldSourceID = order[1]
+        playback.seek(to: excerpt.duration - 0.12)
+        try await wait("holding the successor open after audible drain") { ConfirmedPlaybackTrace.waitingForSource == order[1] }
+        playback.togglePlayback()
+        try require(!playback.playing && fixture.starts == [order[0]], "Pause did not preserve the outgoing occurrence")
+        playback.togglePlayback()
+        ConfirmedPlaybackTrace.heldSourceID = nil
+        try await wait("resuming the pending successor") { fixture.starts.last == order[1] }
+        try require(fixture.starts == order, "Resuming replayed the already drained occurrence")
+    }
+
+    static func verifyRemovalAtBoundary(_ excerpt: AudioTrack, full: AudioTrack, state: URL) async throws {
+        let fixture = try makeFixture(in: state, gapless: false)
+        let playback = fixture.playback
+        defer {
+            ConfirmedPlaybackTrace.onSuccessorStart = nil
+            ConfirmedPlaybackTrace.successorClockID = nil
+            playback.dismiss()
+        }
+        playback.play(excerpt, in: [excerpt, full, full])
+        let first = playback.queue[0]
+        let removed = playback.queue[1]
+        let replacement = playback.queue[2]
+        var removedAtStart = false
+        ConfirmedPlaybackTrace.successorClockID = removed.id
+        ConfirmedPlaybackTrace.onSuccessorStart = { [weak playback] id in
+            guard id == removed.id else { return }
+            playback?.remove(removed)
+            removedAtStart = true
+        }
+        playback.seek(to: excerpt.duration - 0.12)
+        try await wait("removing a successor as its output node starts") { removedAtStart }
+        try await wait("playing the current queue after the removal") { fixture.starts.last == replacement.id }
+        try require(fixture.starts == [first.id, replacement.id] && playback.currentEntryID == replacement.id,
+                    "A removed occurrence reached presentation or history")
+    }
+
+    static func compatibilityHandoff(_ excerpt: AudioTrack, report: URL, state: URL) async throws {
+        let url = report.appending(path: "media/formats/High-rate.flac")
+        guard FileManager.default.isReadableFile(atPath: url.path) else { return }
+        let highRate = try track(url)
+        let fixture = try makeFixture(in: state, gapless: false)
+        let playback = fixture.playback
+        defer { playback.dismiss() }
+        playback.play(excerpt, in: [excerpt, highRate, excerpt])
+        let order = playback.queue.map(\.id)
+        playback.seek(to: excerpt.duration - 0.12)
+        try await wait("handing off to the native high-rate route") { fixture.starts.last == order[1] }
+        try require(!playback.confirmedUsesPCM, "High-rate handoff lost native playback")
+        try await wait("returning to PCM for normal-rate stereo") { fixture.starts.last == order[2] }
+        try require(playback.confirmedUsesPCM && fixture.starts == order, "Mixed queue skipped or duplicated an occurrence")
+    }
+
+    static func verifyFormats(_ excerpt: AudioTrack, report: URL, state: URL, baseline: Bool) async throws {
+        let directory = report.appending(path: "media/formats")
+        let urls = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+        let tracks = try [excerpt] + urls.sorted { $0.path < $1.path }.map(track)
+        for audio in tracks {
+            let multichannel = (audio.channels ?? 0) > 2
+            for spatial in (multichannel || audio.id == excerpt.id ? [false, true] : [false]) {
+                for gapless in [true, false] {
+                    let fixture = try makeFixture(in: state, gapless: gapless, spatial: spatial)
+                    let playback = fixture.playback
+                    defer { playback.dismiss() }
+                    playback.play(audio, in: [audio])
+                    let usesPCM = playback.confirmedUsesPCM
+                    try await wait("characterizing \(audio.url.lastPathComponent), Gapless \(gapless), Spatial audio \(spatial)") {
+                        playback.livePosition >= 0.085 || playback.playbackError != nil
+                    }
+                    let rendered = playback.livePosition >= 0.085 && playback.playbackError == nil
+                    print("\(audio.url.lastPathComponent): \(audio.sampleRate ?? 0) Hz, \(audio.channels ?? 0) channels, Gapless \(gapless), Spatial audio \(spatial), \(usesPCM ? "PCM" : "AVQueue"), rendered \(rendered)")
+                    if !baseline {
+                        let preservesAVQueue = !gapless && (multichannel || (audio.sampleRate ?? 0) > 48_000)
+                        try require(usesPCM != preservesAVQueue, "Unexpected transport for \(audio.url.lastPathComponent)")
+                        try require(rendered, "Playback did not advance for \(audio.url.lastPathComponent)")
+                    }
+                }
+            }
+        }
+    }
+
+    static func track(_ url: URL) throws -> AudioTrack {
+        let file = try AVAudioFile(forReading: url)
+        let format = file.fileFormat
+        return makeTrack(url, duration: Double(file.length) / format.sampleRate,
+                         sampleRate: format.sampleRate, channels: Int(format.channelCount))
+    }
+
+    static func makeTrack(_ url: URL, duration: Double, sampleRate: Double, channels: Int) -> AudioTrack {
+        let name = url.deletingPathExtension().lastPathComponent
+        let codec = ["AAC", "ALAC", "MP3"].contains(name) ? name : url.pathExtension.uppercased()
+        return AudioTrack(
+            id: url.path, url: url, title: name, artist: "", album: "", albumArtist: "", genre: "",
+            discNumber: 0, trackNumber: 0, year: nil, duration: duration, codec: codec, bitDepth: 24,
+            sampleRate: sampleRate, bitrate: nil, channels: channels, addedAt: .distantPast, isTemporary: false)
+    }
+
+    static func makeFixture(in state: URL, gapless: Bool, spatial: Bool = false) throws -> Fixture {
+        let directory = state.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        return try Fixture(directory: directory, gapless: gapless, spatial: spatial)
+    }
+
+    static func wait(_ message: String, until condition: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(6)
+        while !condition() {
+            try require(ContinuousClock.now < deadline, "Timed out \(message)")
+            try await Task.sleep(for: .milliseconds(12))
+        }
+    }
+
+    static func require(_ condition: @autoclosure () -> Bool, _ message: String) throws {
+        guard condition() else { throw Failure(message: message) }
+    }
+}

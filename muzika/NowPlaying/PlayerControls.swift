@@ -167,7 +167,7 @@ struct Scrubber: View {
             SmoothSeekSlider(
                 duration: duration, snapshot: playback.position, entryID: playback.currentEntryID,
                 playing: playback.playing, isVisible: isVisible && scenePhase != .background,
-                reduceMotion: reduceMotion, controlSize: controlSize,
+                reduceMotion: reduceMotion, controlSize: controlSize, seekRevision: playback.seekRevision,
                 isRendering: { playback.isRendering }, livePosition: { playback.livePosition },
                 preview: { editingTime = $0 }, seek: { value in
                     playback.seek(to: value)
@@ -175,7 +175,6 @@ struct Scrubber: View {
                 }
             )
             .frame(height: controlSize == .large || controlSize == .extraLarge ? 20 : 16)
-            .accessibilityValue(elapsedLabel(editingTime ?? playback.position))
         } else {
             slider(position: playback.position)
         }
@@ -310,7 +309,10 @@ private final class VolumeScrollView: NSView {
 }
 
 func elapsedLabel(_ seconds: Double) -> String {
-    let value = seconds.isFinite ? Int(min(max(seconds, 0), 360_000)) : 0
+    elapsedLabel(PlaybackTimeLabels.displayedSecond(seconds))
+}
+
+func elapsedLabel(_ value: Int) -> String {
     if value >= 3600 { return String(format: "%d:%02d:%02d", value / 3600, value / 60 % 60, value % 60) }
     return String(format: "%d:%02d", value / 60, value % 60)
 }

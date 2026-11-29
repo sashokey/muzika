@@ -1,6 +1,6 @@
 {
-  "version": "v23",
+  "version": "v24",
   "draft": false,
   "prerelease": false,
-  "notes": "- Keep the Shuffle glow centered as its colors and outline change together.\n- Apply Liquid Glass directly to Play and Pause glyphs in lists and tables.\n- Match the spacing below the header in Artists, Recently Added and Folders.\n- Show the artist credit before the song count on album pages.\n\nRequires macOS 27 or later on Apple silicon. The app archive is ad-hoc signed."
+  "notes": "- Keep playback responsive when opening or returning to Now Playing.\n- Use shared PCM playback for supported audio in both Gapless playback settings and preserve queue order through track transitions.\n- Smooth the Audio info spectrum and retain its levels during brief gaps in analysis.\n- Reduce seek slider redraws and reuse Made by Sound textures to lower Now Playing CPU use.\n- Remove a stray pixel from Up Next section headers on Retina displays.\n\nRequires macOS 27 or later on Apple silicon. The app archive is ad-hoc signed."
 }
