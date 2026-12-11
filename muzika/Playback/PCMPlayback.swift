@@ -3,13 +3,7 @@ import Foundation
 
 @MainActor
 final class PCMPlayback: PlaybackTransport {
-    enum Mode { case realtime, offline }
-
-    struct Source {
-        let id: UUID
-        let url: URL
-        let lease: SecurityScopeLease?
-    }
+    typealias Source = PlaybackSource
 
     private final class Segment {
         let source: Source
@@ -36,7 +30,7 @@ final class PCMPlayback: PlaybackTransport {
     private let engine: AVAudioEngine?
     private let player: AVAudioPlayerNode?
     private let spatialOutput: SpatialPCMOutput?
-    private let mode: Mode
+    private let mode: PlaybackMode
     private var primesSuccessor: Bool
     private var renderGeneration: UInt64 = 0
     private var outputStartFrame: AVAudioFramePosition = 0
@@ -70,7 +64,7 @@ final class PCMPlayback: PlaybackTransport {
     var onEnd: (() -> Void)?
     var onError: ((UUID, Error) -> Void)?
 
-    init(mode: Mode = .realtime, spatial: Bool = false, primesSuccessor: Bool = true) throws {
+    init(mode: PlaybackMode = .realtime, spatial: Bool = false, primesSuccessor: Bool = true) throws {
         self.mode = mode
         self.primesSuccessor = primesSuccessor
         if mode == .realtime, spatial {
@@ -194,7 +188,12 @@ final class PCMPlayback: PlaybackTransport {
     }
 
     var isRendering: Bool {
-        (spatialOutput?.isPlaying ?? player?.isPlaying ?? false) && renderedFrame < scheduledFrame
+        (spatialOutput?.isPlaying ?? player?.isPlaying ?? false) && hasPendingAudio
+    }
+
+    private var hasPendingAudio: Bool {
+        let playedFrame = mode == .realtime && player != nil ? completedFrame : renderedFrame
+        return playedFrame < scheduledFrame
     }
 
     var livePosition: Double? {
@@ -204,6 +203,13 @@ final class PCMPlayback: PlaybackTransport {
     }
 
     private var renderedFrame: AVAudioFramePosition {
+        #if MUZIKA_PLAYBACK_TESTS
+        let next = segments.dropFirst().first
+        if let frame = ConfirmedPlaybackTrace.renderedFrame(current: segments.first?.source.id,
+                                                            successor: next?.source.id, boundary: next?.startFrame) {
+            return frame
+        }
+        #endif
         guard started else { return reportedFrame }
         if outputInterrupted { return reportedFrame }
         if let spatialOutput {
@@ -290,6 +296,7 @@ final class PCMPlayback: PlaybackTransport {
 
     func refreshSuccessor() {
         guard let current = segments.first else { return }
+        if !failed.isEmpty { failed.formIntersection([current.source.id]) }
         streamEnded = false
         if segments.count > 1, segments[1].source.id != successor?(current.source.id, failed)?.id {
             begin(current.source, position: livePosition ?? current.initialPosition, play: requestedPlayback)
@@ -346,7 +353,7 @@ final class PCMPlayback: PlaybackTransport {
                 onTransition?(following.source.id)
                 continue
             }
-            guard streamEnded else { return }
+            guard streamEnded, !hasPendingAudio else { return }
             finish()
             return
         }
@@ -358,7 +365,7 @@ final class PCMPlayback: PlaybackTransport {
         if segment.finalFrame != nil {
             guard segments.count < 2 else { return }
             if !primesSuccessor {
-                guard hasDrained(segment) else { return }
+                guard !hasPendingAudio else { return }
                 updateRenderedProgress()
             }
             guard let next = successor?(segment.source.id, failed) else {
@@ -380,6 +387,10 @@ final class PCMPlayback: PlaybackTransport {
                 } else {
                     let url = segment.source.url
                     let position = segment.initialPosition
+                    #if MUZIKA_PLAYBACK_TESTS
+                    await ConfirmedPlaybackTrace.waitIfHeld(segment.source.id)
+                    guard !Task.isCancelled else { return }
+                    #endif
                     stream = try await Self.openStream(url: url, position: position)
                     guard !Task.isCancelled else { return }
                     segment.decoder = stream
@@ -417,6 +428,10 @@ final class PCMPlayback: PlaybackTransport {
                 } else {
                     schedule(chunk.buffer)
                 }
+                #if MUZIKA_PLAYBACK_TESTS
+                ConfirmedPlaybackTrace.submit(segment.source.id, start: scheduledFrame, buffer: chunk.buffer,
+                                              renderFrame: renderedFrame, outputStart: outputStartFrame)
+                #endif
                 audioInfoBlocks.append(SpectrumBlock(start: scheduledFrame, trackStart: segment.startFrame, buffer: chunk.buffer))
                 scheduledFrame += Int64(chunk.buffer.frameLength)
             } catch {
@@ -425,6 +440,9 @@ final class PCMPlayback: PlaybackTransport {
                 return
             }
         case .success(nil):
+            #if MUZIKA_PLAYBACK_TESTS
+            ConfirmedPlaybackTrace.final(segment.source.id, frame: scheduledFrame)
+            #endif
             segment.finalFrame = scheduledFrame
             segment.decoder = nil
             if scheduledFrame == segment.startFrame, segments.count > 1 {
@@ -443,13 +461,6 @@ final class PCMPlayback: PlaybackTransport {
         }
         startIfReady()
         fill()
-    }
-
-    private func hasDrained(_ segment: Segment) -> Bool {
-        guard let final = segment.finalFrame else { return false }
-        if final == segment.startFrame { return true }
-        guard renderedFrame >= final else { return false }
-        return mode != .realtime || player == nil || completedFrame >= final
     }
 
     private func resetOutputTimeline(startingAt frame: AVAudioFramePosition) {
@@ -478,12 +489,19 @@ final class PCMPlayback: PlaybackTransport {
     private func bufferDidPlay(through frame: AVAudioFramePosition, generation: UInt64) {
         guard generation == renderGeneration, started, !outputInterrupted else { return }
         completedFrame = max(completedFrame, frame)
-        if !primesSuccessor { fill() }
+        #if MUZIKA_PLAYBACK_TESTS
+        ConfirmedPlaybackTrace.completed(frame)
+        #endif
+        if streamEnded, requestedPlayback, !hasPendingAudio {
+            updateRenderedProgress()
+        } else if !primesSuccessor {
+            fill()
+        }
     }
 
     private func startIfReady() {
         guard requestedPlayback, player?.isPlaying != true, spatialOutput?.isPlaying != true else { return }
-        let hasSamples = scheduledFrame > renderedFrame
+        let hasSamples = hasPendingAudio
         let enough = started || scheduledFrame - outputStartFrame >= Self.startupFrames || streamEnded ||
             (primesSuccessor ? segments.count > 1 : segments.last?.finalFrame != nil)
         guard hasSamples, enough else {
@@ -504,6 +522,9 @@ final class PCMPlayback: PlaybackTransport {
                 spatialOutput?.play()
             }
             started = true
+            #if MUZIKA_PLAYBACK_TESTS
+            if let next = segments.dropFirst().first { ConfirmedPlaybackTrace.onSuccessorStart?(next.source.id) }
+            #endif
         } catch {
             let id = segments.first?.source.id
             if let id { onError?(id, error) }
@@ -517,4 +538,14 @@ final class PCMPlayback: PlaybackTransport {
         completedPosition = position
         onEnd?()
     }
+
+    #if MUZIKA_PLAYBACK_TESTS
+    func confirmedInterruptOutput() -> (before: Double, after: Double)? {
+        guard let engine, engine.isRunning, let before = livePosition else { return nil }
+        let through = scheduledFrame
+        engine.stop()
+        bufferDidPlay(through: through, generation: renderGeneration)
+        return (before, livePosition ?? before)
+    }
+    #endif
 }

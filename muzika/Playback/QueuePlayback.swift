@@ -11,7 +11,7 @@ final class QueuePlayback: PlaybackTransport {
     private lazy var analyzer = FrequencySpectrum(mailbox: mailbox)
     private lazy var audioInfoAnalyzer = AudioInfoSpectrum()
     private var audioInfoHistory: QueueAudioInfoHistory?
-    private var source: PCMPlayback.Source?
+    private var source: PlaybackSource?
     private var item: AVPlayerItem?
     private var endObserver: (any NSObjectProtocol)?
     private var seekTask: Task<Void, Never>?
@@ -23,7 +23,7 @@ final class QueuePlayback: PlaybackTransport {
     private var reportedPosition = 0.0
     private var completedPosition: Double?
 
-    var successor: ((UUID, Set<UUID>) -> PCMPlayback.Source?)?
+    var successor: ((UUID, Set<UUID>) -> PlaybackSource?)?
     var onTransition: ((UUID) -> Void)?
     var onAdvance: ((UUID, Double) -> Void)?
     var onEnd: (() -> Void)?
@@ -53,7 +53,7 @@ final class QueuePlayback: PlaybackTransport {
         return time.isFinite ? max(reportedPosition, time) : reportedPosition
     }
 
-    func begin(_ source: PCMPlayback.Source, position: Double, play: Bool) {
+    func begin(_ source: PlaybackSource, position: Double, play: Bool) {
         reset()
         requestedPlayback = play
         load(source, position: position)
@@ -116,7 +116,7 @@ final class QueuePlayback: PlaybackTransport {
         return audioInfoAnalyzer.read { audioInfoHistory.read(at: time, sampleRate: sampleRate, left: $0, right: $1) }
     }
 
-    private func load(_ source: PCMPlayback.Source, position: Double) {
+    private func load(_ source: PlaybackSource, position: Double) {
         self.source = source
         reportedPosition = position
         let asset = AVURLAsset(url: source.url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])

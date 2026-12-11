@@ -2,29 +2,6 @@ import Foundation
 import Observation
 
 @MainActor
-protocol PlaybackTransport: AnyObject {
-    var volume: Double { get set }
-    var livePosition: Double? { get }
-    var isRendering: Bool { get }
-    var successor: ((UUID, Set<UUID>) -> PCMPlayback.Source?)? { get set }
-    var onTransition: ((UUID) -> Void)? { get set }
-    var onAdvance: ((UUID, Double) -> Void)? { get set }
-    var onEnd: (() -> Void)? { get set }
-    var onError: ((UUID, Error) -> Void)? { get set }
-
-    func begin(_ source: PCMPlayback.Source, position: Double, play: Bool)
-    func play()
-    func pause()
-    func reset()
-    func poll()
-    func refreshSuccessor()
-    func setSpectrumEnabled(_ enabled: Bool)
-    func spectrum() -> [Float]
-    func setAudioInfoSpectrumEnabled(_ enabled: Bool)
-    func audioInfoSpectrum() -> [Float]
-}
-
-@MainActor
 @Observable
 final class PlaybackController {
     private(set) var current: AudioTrack?
@@ -53,8 +30,7 @@ final class PlaybackController {
 
     @ObservationIgnored private let library: LibraryStore
     @ObservationIgnored private let defaults: UserDefaults
-    @ObservationIgnored private let mode: PCMPlayback.Mode
-    @ObservationIgnored private var transport: (any PlaybackTransport)?
+    @ObservationIgnored private let router: PlaybackRouter
     @ObservationIgnored private var transportTransition: (entry: QueueEntry, failures: Set<UUID>)?
     @ObservationIgnored private var inheritedTransportFailures: Set<UUID> = []
     @ObservationIgnored private var ticker: Task<Void, Never>?
@@ -68,9 +44,6 @@ final class PlaybackController {
     @ObservationIgnored private var didDismiss = false
     @ObservationIgnored private var reportedRendering = false
 
-    private static let sharedPCMCodecs: Set<String> = [
-        "AAC", "AIF", "AIFC", "AIFF", "ALAC", "CAF", "FLAC", "MP3", "PCM", "WAV", "WAVE",
-    ]
     private static let settingsKey = "muzika.playback.settings.v1"
     private struct Settings: Codable {
         let volume: Double
@@ -82,11 +55,11 @@ final class PlaybackController {
         let spatialAudio: Bool?
     }
 
-    init(library: LibraryStore, defaults: UserDefaults = .standard, mode: PCMPlayback.Mode = .realtime) {
+    init(library: LibraryStore, defaults: UserDefaults = .standard, mode: PlaybackMode = .realtime) {
         self.library = library
         self.defaults = defaults
         sessions = PlaybackSessionStore(defaults: defaults)
-        self.mode = mode
+        router = PlaybackRouter(mode: mode)
         if let data = defaults.data(forKey: Self.settingsKey),
            let settings = try? JSONDecoder().decode(Settings.self, from: data) {
             outputVolume = min(1, max(0, settings.volume))
@@ -153,9 +126,9 @@ final class PlaybackController {
             guard gaplessEnabled != newValue else { return }
             gaplessEnabled = newValue
             saveSettings()
-            (transport as? PCMPlayback)?.setPrimesSuccessor(newValue)
-            guard let current, let transport else { return }
-            if usesPCM(for: current) != (transport is PCMPlayback) {
+            router.setGapless(newValue)
+            guard let current, transport != nil else { return }
+            if !router.accepts(current, gapless: gaplessEnabled) {
                 reloadTransport()
             } else {
                 notifyNowPlaying()
@@ -178,6 +151,12 @@ final class PlaybackController {
     }
 
     var isRendering: Bool { playing && transport?.isRendering == true }
+
+    private var transport: (any PlaybackTransport)? { router.transport }
+
+    #if MUZIKA_PLAYBACK_TESTS
+    var testTransport: (any PlaybackTransport)? { transport }
+    #endif
 
     private var currentIndex: Int? { queueState.index(of: currentEntryID) }
 
@@ -382,10 +361,7 @@ final class PlaybackController {
     }
 
     func renderOffline() throws -> Bool {
-        guard mode == .offline, let transport = transport as? PCMPlayback else { return false }
-        transport.poll()
-        guard transport.readyForOfflineRender else { return false }
-        _ = try transport.render(128)
+        guard try router.renderOffline() else { return false }
         tick()
         return true
     }
@@ -430,8 +406,7 @@ final class PlaybackController {
         transport.pause()
         let time = livePosition
         let resume = playing
-        transport.reset()
-        self.transport = nil
+        router.discardTransport()
         guard let index = currentIndex, !endedOccurrence else { return }
         load(queue[index], at: time, start: resume, newOccurrence: false)
     }
@@ -469,7 +444,9 @@ final class PlaybackController {
 
         if start {
             do {
-                let engine = try prepareEngine()
+                let engine = try router.prepare(
+                    for: current ?? entry.track, gapless: gaplessEnabled, spatial: spatialEnabled, configure: configure
+                )
                 guard let source = resolve(entry) else {
                     throw CocoaError(.fileReadNoPermission)
                 }
@@ -485,49 +462,30 @@ final class PlaybackController {
         notifyNowPlaying()
     }
 
-    private func prepareEngine() throws -> any PlaybackTransport {
-        let usePCM = current.map(usesPCM(for:)) ?? true
-        if let transport, usePCM == (transport is PCMPlayback) {
-            (transport as? PCMPlayback)?.setPrimesSuccessor(gaplessEnabled)
-            return transport
-        }
-        let engine: any PlaybackTransport = if usePCM {
-            try PCMPlayback(mode: mode, spatial: spatialEnabled, primesSuccessor: gaplessEnabled)
-        } else {
-            QueuePlayback(spatial: spatialEnabled)
-        }
+    private func configure(_ engine: any PlaybackTransport) {
         engine.volume = outputVolume
         engine.successor = { [weak self] id, failures in
-            self?.successor(after: id, excluding: failures, usingPCM: usePCM)
+            self?.successor(after: id, excluding: failures)
         }
         engine.onAdvance = { [weak self] id, time in self?.advance(entryID: id, seconds: time) }
         engine.onTransition = { [weak self] id in self?.transition(to: id) }
         engine.onEnd = { [weak self] in self?.ended() }
         engine.onError = { [weak self] id, error in self?.report(error, id: id) }
-        transport = engine
-        return engine
     }
 
-    private func resolve(_ entry: QueueEntry) -> PCMPlayback.Source? {
+    private func resolve(_ entry: QueueEntry) -> PlaybackSource? {
         let track = library.track(id: entry.track.id) ?? entry.track
         guard let lease = library.access(track) else { return nil }
-        return PCMPlayback.Source(id: entry.id, url: track.url, lease: lease)
+        return PlaybackSource(id: entry.id, url: track.url, lease: lease)
     }
 
-    private func usesPCM(for track: AudioTrack) -> Bool {
-        if gaplessEnabled || mode == .offline { return true }
-        guard let channels = track.channels, (1...Int(PCMStreamFormat.channels)).contains(channels),
-              let sampleRate = track.sampleRate, sampleRate > 0, sampleRate <= PCMStreamFormat.sampleRate else { return false }
-        return Self.sharedPCMCodecs.contains(track.codec)
-    }
-
-    private func successor(after id: UUID, excluding failures: Set<UUID>, usingPCM: Bool) -> PCMPlayback.Source? {
+    private func successor(after id: UUID, excluding failures: Set<UUID>) -> PlaybackSource? {
         let excluded = failures.union(inheritedTransportFailures)
         transportTransition = nil
-        let source: PCMPlayback.Source? = queueState.successor(after: id, repeatMode: repeatMode, excluding: excluded) { entry in
+        let source: PlaybackSource? = queueState.successor(after: id, repeatMode: repeatMode, excluding: excluded) { entry in
             guard let source = resolve(entry) else { return nil }
             let track = library.track(id: entry.track.id) ?? entry.track
-            if usesPCM(for: track) != usingPCM {
+            if !router.accepts(track, gapless: gaplessEnabled) {
                 transportTransition = (entry, excluded)
             }
             return source
@@ -589,7 +547,7 @@ final class PlaybackController {
     }
 
     private func startTicker() {
-        guard mode == .realtime, ticker == nil else { return }
+        guard router.mode == .realtime, ticker == nil else { return }
         ticker = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(33))

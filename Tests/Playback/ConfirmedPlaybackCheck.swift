@@ -1,6 +1,14 @@
 import AVFAudio
 import Foundation
 
+private extension PlaybackController {
+    var confirmedUsesPCM: Bool { testTransport is PCMPlayback }
+
+    func confirmedInterruptOutput() -> (before: Double, after: Double)? {
+        (testTransport as? PCMPlayback)?.confirmedInterruptOutput()
+    }
+}
+
 @MainActor
 enum ConfirmedPlaybackTrace {
     struct Submission {
@@ -16,11 +24,18 @@ enum ConfirmedPlaybackTrace {
 
     private(set) static var submissions: [Submission] = []
     private(set) static var finalFrames: [UUID: Int64] = [:]
-    private static var completedFrame: Int64?
+    private(set) static var completedFrame: Int64?
     static var heldSourceID: UUID?
     static private(set) var waitingForSource: UUID?
     static var successorClockID: UUID?
+    static var finalClockID: UUID?
     static var onSuccessorStart: ((UUID) -> Void)?
+
+    static func renderedFrame(current: UUID?, successor: UUID?, boundary: Int64?) -> Int64? {
+        if let successor, successor == successorClockID { return boundary }
+        if let current, current == finalClockID { return finalFrames[current] }
+        return nil
+    }
 
     static func waitIfHeld(_ id: UUID) async {
         guard heldSourceID == id else { return }
@@ -208,9 +223,11 @@ private enum ConfirmedPlaybackCheck {
         let fixture = try makeFixture(in: state, gapless: gapless)
         let playback = fixture.playback
         defer { playback.dismiss() }
+        ConfirmedPlaybackTrace.reset()
         playback.play(excerpt, in: [excerpt])
         playback.seek(to: excerpt.duration - 0.12)
         try await wait("Repeat Off at the final EOF") { !playback.playing }
+        try requireFinalBufferPlayed(for: playback.queue[0].id)
         try require(!playback.isRendering && abs(playback.livePosition - excerpt.duration) < 0.03
                     && fixture.starts.count == 1 && playback.playbackError == nil,
                     "Repeat Off did not settle at the final EOF")
@@ -257,6 +274,21 @@ private enum ConfirmedPlaybackCheck {
                                          report: URL, state: URL) async throws {
         let highURL = report.appending(path: "media/formats/High-rate.flac")
         let checks: [(String, () async throws -> Void)] = [
+            ("final PCM buffer acknowledged before stop", {
+                try await verifyFinalBufferCompletion(excerpt, state: state, pause: false)
+            }),
+            ("pause during final PCM buffer", {
+                try await verifyFinalBufferCompletion(excerpt, state: state, pause: true)
+            }),
+            ("offline PCM reaches EOF without a device callback", {
+                try await verifyOfflineCompletion(excerpt, state: state)
+            }),
+            ("reconnected successor", {
+                try await verifyAvailabilityChange(excerpt, full: full, state: state, paused: false)
+            }),
+            ("unavailable paused source", {
+                try await verifyAvailabilityChange(excerpt, full: full, state: state, paused: true)
+            }),
             ("mixed-route failures", {
                 try await verifyMixedRouteFailuresStop(corrupt, state: state)
             }),
@@ -285,6 +317,96 @@ private enum ConfirmedPlaybackCheck {
             }
         }
         if !failures.isEmpty { throw Failure(message: failures.joined(separator: "\n")) }
+    }
+
+    static func verifyAvailabilityChange(_ excerpt: AudioTrack, full: AudioTrack,
+                                         state: URL, paused: Bool) async throws {
+        let directory = state.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        let folder = directory.appending(path: "external", directoryHint: .isDirectory)
+        let file = folder.appending(path: "song.flac")
+        let manager = FileManager.default
+        try manager.createDirectory(at: directory, withIntermediateDirectories: true)
+        let external = makeTrack(file, duration: full.duration, sampleRate: 44_100, channels: 2)
+        let order = paused ? [external] : [excerpt, external, full]
+        try LibraryIndexFile.write(.init(
+            version: 1, sources: [LibrarySource(url: folder), LibrarySource(url: excerpt.url.deletingLastPathComponent())],
+            files: order.map { IndexedAudioFile(track: $0, stamp: nil) }, lastCompletedScan: .now, issues: []
+        ), to: directory.appending(path: "library.json"))
+        let fixture = try Fixture(directory: directory, gapless: true)
+        let playback = fixture.playback
+        defer { playback.dismiss() }
+        ConfirmedPlaybackTrace.reset()
+        if paused {
+            try manager.createDirectory(at: folder, withIntermediateDirectories: false)
+            try manager.copyItem(at: full.url, to: file)
+            playback.play(external, in: order)
+            try await wait("starting the previously disconnected source") { playback.livePosition > 0.1 }
+            playback.togglePlayback()
+            let position = playback.position
+            try manager.moveItem(at: folder, to: directory.appending(path: "unmounted"))
+            playback.reconcileLibrary()
+            try require(playback.testTransport?.livePosition == nil && playback.position == position,
+                        "A paused source kept the unavailable transport or lost its resume position")
+        } else {
+            playback.play(excerpt, in: order)
+            let expected = playback.queue[1].id
+            let primed = playback.queue[2].id
+            try await wait("priming past the offline occurrence") {
+                ConfirmedPlaybackTrace.submissions.contains { $0.id == primed }
+            }
+            try manager.createDirectory(at: folder, withIntermediateDirectories: false)
+            try manager.copyItem(at: full.url, to: file)
+            playback.reconcileLibrary()
+            try await wait("playing the next available track") { fixture.starts.count >= 2 }
+            try require(fixture.starts[1] == expected, "The reconnected track was skipped after reconciliation")
+        }
+    }
+
+    static func verifyFinalBufferCompletion(_ excerpt: AudioTrack, state: URL, pause: Bool) async throws {
+        let fixture = try makeFixture(in: state, gapless: true)
+        let playback = fixture.playback
+        defer {
+            ConfirmedPlaybackTrace.finalClockID = nil
+            playback.dismiss()
+        }
+        ConfirmedPlaybackTrace.reset()
+        playback.play(excerpt, in: [excerpt])
+        let entry = playback.queue[0].id
+        ConfirmedPlaybackTrace.finalClockID = entry
+        try await wait("scheduling the final PCM buffer") { ConfirmedPlaybackTrace.finalFrames[entry] != nil }
+        if pause {
+            try require(playback.playing, "Playback stopped before pause during the final buffer")
+            playback.togglePlayback()
+            try require(!playback.isRendering && !playback.playing, "The final buffer did not pause")
+            playback.togglePlayback()
+            try require(playback.playing && playback.isRendering, "The final buffer did not resume")
+        }
+        try await wait("stopping after the last buffer") { !playback.playing }
+        try requireFinalBufferPlayed(for: entry)
+        try require(fixture.starts == [entry] && playback.playbackError == nil, "The final buffer restarted playback")
+    }
+
+    static func requireFinalBufferPlayed(for entry: UUID) throws {
+        guard let final = ConfirmedPlaybackTrace.finalFrames[entry], final > 0 else {
+            throw Failure(message: "The final PCM buffer was never scheduled")
+        }
+        let completed = ConfirmedPlaybackTrace.completedFrame ?? 0
+        try require(completed == final, "Stopped with \(completed) of \(final) frames acknowledged")
+    }
+
+    static func verifyOfflineCompletion(_ excerpt: AudioTrack, state: URL) async throws {
+        let library = LibraryStore(storageURL: state.appending(path: "offline-library.json"))
+        let playback = PlaybackController(library: library, defaults: Defaults(), mode: .offline)
+        defer { playback.dismiss() }
+        playback.volume = 0
+        playback.play(excerpt, in: [excerpt])
+        let deadline = ContinuousClock.now + .seconds(6)
+        while playback.playing {
+            try require(ContinuousClock.now < deadline, "Offline playback waited for device output")
+            if try !playback.renderOffline() { await Task.yield() }
+        }
+        try require(playback.playbackError == nil && abs(playback.livePosition - excerpt.duration) < 0.001,
+                    "Offline playback did not reach the final frame")
     }
 
     static func verifyMixedRouteFailuresStop(_ corrupt: AudioTrack, state: URL) async throws {
