@@ -338,8 +338,19 @@ private struct InstrumentalTransitionCheck {
             throw Failure(description: "A cancelled lookup completed")
         } catch is CancellationError {}
 
-        let malformed = directory.appending(path: "Track.lrc")
-        try Data("<tt><body><p>Unclosed".utf8).write(to: malformed)
+        let sidecar = directory.appending(path: "Track.lrc")
+        let xml = """
+        <?xml version="1.0" encoding = 'UTF-16' standalone="yes"?>
+        <tt xmlns="http://www.w3.org/ns/ttml" xml:lang="fr"><body><div>
+          <p begin="1s" dur="1s">Été</p>
+        </div></body></tt>
+        """
+        try xml.write(to: sidecar, atomically: true, encoding: .utf16)
+        let timed = try? await LyricsLoader.load(audioURL: track)
+        try expect(timed?.activeLine(at: 1.5)?.text == "Été", "UTF-16 TTML lost its text or timing")
+        let unsafe = #"<?xml version="1.0" encoding="UTF-16"?><!DOCTYPE tt><tt><body><p>Text</p></body></tt>"#
+        try expect(LyricsParser.parse(unsafe) == nil, "An XML declaration bypassed the TTML doctype restriction")
+        try Data("<tt><body><p>Unclosed".utf8).write(to: sidecar)
         try await expectReadFailure(track, "Malformed TTML must report a read failure")
         let saved = directory.appending(path: "Track.MLRC")
         try Data([0, 1, 0, 2]).write(to: saved)

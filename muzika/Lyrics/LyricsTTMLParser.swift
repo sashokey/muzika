@@ -224,11 +224,20 @@ nonisolated enum LyricsTTMLParser {
         }
     }
 
+    private static func utf8XML(_ source: String) -> Data {
+        guard source.hasPrefix("<?xml") else { return Data(source.utf8) }
+        let xml = source.replacingOccurrences(
+            of: #"^(<\?xml\s+version\s*=\s*['"]1\.[0-9]+['"])\s+encoding\s*=\s*(['"])[A-Za-z][A-Za-z0-9._-]*\2"#,
+            with: "$1", options: .regularExpression
+        )
+        return Data(xml.utf8)
+    }
+
     static func parse(_ source: String) -> LyricsDocument? {
         guard source.range(of: "<!DOCTYPE", options: .caseInsensitive) == nil,
               source.utf8.count <= 8 * 1_024 * 1_024 else { return nil }
         let reader = XMLReader()
-        let parser = XMLParser(data: Data(source.utf8))
+        let parser = XMLParser(data: utf8XML(source))
         parser.shouldResolveExternalEntities = false
         parser.delegate = reader
         guard parser.parse(), let root = reader.root, root.name == "tt",
