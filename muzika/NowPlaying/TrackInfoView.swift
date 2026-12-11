@@ -61,7 +61,7 @@ struct TrackInfoView: View {
         }
         .padding(20)
         .frame(minWidth: 490, idealWidth: 630, minHeight: 410, idealHeight: 590)
-        .task(id: track.id) {
+        .task(id: TrackResourceKey(trackID: track.id, revision: library.lyricsRevision)) {
             lyrics = nil
             let loaded = try? await library.lyrics(for: track)
             if !Task.isCancelled { lyrics = loaded }

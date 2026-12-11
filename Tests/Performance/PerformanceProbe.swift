@@ -233,6 +233,26 @@ enum PerformanceProbe {
                     throw CocoaError(.validationMissingMandatoryProperty)
                 }
             },
+            Action("lyrics.refresh_open_panel") { fixture in
+                let url = fixture.media[0].url.deletingPathExtension().appendingPathExtension("lrc")
+                let original = try Data(contentsOf: url)
+                let updated = "Replaced line"
+                let replacement = Data("[00:00.00]\(updated)".utf8)
+                try replacement.write(to: url, options: .atomic)
+                defer { try? original.write(to: url, options: .atomic) }
+                await fixture.state.library.rescan()
+                let deadline = ContinuousClock.now + .seconds(2)
+                while ContinuousClock.now < deadline {
+                    fixture.host.layoutSubtreeIfNeeded()
+                    if let scroll = try? fixture.lyricsScrollView(),
+                       let rows = scroll.documentView?.accessibilityChildren(),
+                       rows.compactMap({ ($0 as? NSAccessibilityElement)?.accessibilityLabel() }).contains(updated) {
+                        return
+                    }
+                    try await Task.sleep(for: .milliseconds(50))
+                }
+                throw HomeScrollCheck.Failure("The open lyrics panel kept the previous sidecar")
+            },
             Action("player.queue") { $0.state.togglePanel(.queue) },
             Action("player.close") { $0.state.closePlayer() },
             Action("lyrics.lookup") { fixture in

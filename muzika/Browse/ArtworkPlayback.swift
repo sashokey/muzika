@@ -284,7 +284,7 @@ private struct ArtworkPlaybackControl: View {
                     .opacity(0.75)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
-                    .task(id: track.id) {
+                    .task(id: TrackResourceKey(trackID: track.id, revision: library.artworkRevision)) {
                         palette = .defaultPalette
                         if let artwork = await library.artwork(for: track) {
                             let loaded = await WavePalette.fromArtwork(artwork)

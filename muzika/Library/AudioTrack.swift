@@ -1,6 +1,11 @@
 import Darwin
 import Foundation
 
+nonisolated struct TrackResourceKey: Hashable, Sendable {
+    let trackID: AudioTrack.ID
+    let revision: Int
+}
+
 nonisolated struct AudioAlbumKey: Hashable, Sendable {
     let title: String
     let artist: String

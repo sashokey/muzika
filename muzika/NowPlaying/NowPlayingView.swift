@@ -27,7 +27,9 @@ struct NowPlayingView: View {
 
     var body: some View {
         if let track = state.playback.current {
-            let presentation = PlaybackPresentation(trackID: track.id, panel: state.panel)
+            let presentation = PlaybackPresentation(
+                trackID: track.id, panel: state.panel, lyricsRevision: state.library.lyricsRevision
+            )
             GeometryReader { proxy in
                 if windowPrepared {
                     ZStack {
@@ -52,7 +54,7 @@ struct NowPlayingView: View {
                     }
                 )
             }
-            .task(id: track.id) {
+            .task(id: TrackResourceKey(trackID: track.id, revision: state.library.artworkRevision)) {
                 var value = WavePalette.defaultPalette
                 if let cover = await state.library.artwork(for: track) {
                     value = await WavePalette.fromArtwork(cover)
@@ -343,6 +345,7 @@ struct NowPlayingView: View {
     private struct PlaybackPresentation: Hashable {
         let trackID: String
         let panel: PlayerPanel?
+        let lyricsRevision: Int
     }
 }
 
