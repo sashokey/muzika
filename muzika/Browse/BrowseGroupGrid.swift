@@ -195,7 +195,7 @@ struct BrowseGroupGrid: View {
     }
 }
 
-private struct GroupGridAppearance: Equatable {
+struct GroupGridAppearance: Equatable {
     let displayScale: CGFloat
     let dynamicTypeSize: DynamicTypeSize
     let controlSize: ControlSize
@@ -226,7 +226,7 @@ private struct GroupGridLabel: View {
 }
 
 @MainActor
-private struct GroupGridCard: View {
+struct GroupGridCard: View {
     let item: BrowseGridItem?
     let library: LibraryStore
     let playback: PlaybackController
@@ -330,105 +330,8 @@ private struct GroupGridCard: View {
     }
 }
 
-private struct GroupGridHoverBackdrop: View {
-    let outset: CGSize
-
-    var body: some View {
-        Color.clear
-            .liquidGlassHover(outset: outset, hovered: true)
-            .padding(.horizontal, outset.width)
-            .padding(.vertical, outset.height)
-    }
-}
-
-private final class GroupGridHoverBackdropHost: NSHostingView<GroupGridHoverBackdrop> {
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-}
-
 private final class GroupGridEffectsHost: NSHostingView<GroupGridCard> {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
-}
-
-private final class GroupGridInteractionHost: NSHostingView<GroupGridCard> {
-    var restrictsHitToPlayButton = false
-    private var fade: Task<Void, Never>?
-
-    var isFading: Bool { fade != nil }
-
-    isolated deinit { fade?.cancel() }
-
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        guard !isFading else { return nil }
-        if restrictsHitToPlayButton {
-            let artwork = CGRect(x: bounds.minX, y: isFlipped ? bounds.minY : bounds.maxY - bounds.width,
-                                 width: bounds.width, height: bounds.width)
-            guard ArtworkPlaybackLayout.grid.containsButton(at: convert(point, from: superview), in: artwork) else {
-                return nil
-            }
-        }
-        return super.hitTest(point)
-    }
-
-    func present(_ root: GroupGridCard, in frame: CGRect, animated: Bool, startsHidden: Bool = false) {
-        cancelFade()
-        rootView = root
-        self.frame = frame
-        isHidden = false
-        setGroupHoverOpacity(true, animated: animated, startsHidden: startsHidden)
-    }
-
-    func conceal(with root: GroupGridCard) {
-        cancelFade()
-        isHidden = true
-        rootView = root
-    }
-
-    func fadeOut(animated: Bool, completion: @escaping @MainActor () -> Void) {
-        cancelFade()
-        let duration = setGroupHoverOpacity(false, animated: animated)
-        guard duration > 0 else {
-            completion()
-            return
-        }
-        fade = Task { @MainActor [weak self] in
-            do { try await Task.sleep(for: .seconds(duration)) }
-            catch { return }
-            self?.fade = nil
-            completion()
-        }
-    }
-
-    private func cancelFade() {
-        fade?.cancel()
-        fade = nil
-    }
-}
-
-private extension NSView {
-    @discardableResult
-    func setGroupHoverOpacity(_ highlighted: Bool, animated: Bool, startsHidden: Bool = false) -> TimeInterval {
-        wantsLayer = true
-        guard let layer else { return 0 }
-        let opacityKey = "group-hover-opacity"
-        let target: Float = highlighted ? 1 : 0
-        let active = layer.animation(forKey: opacityKey) as? CABasicAnimation
-        let start = startsHidden ? 0 : layer.presentation()?.opacity ?? (active?.fromValue as? NSNumber)?.floatValue ?? layer.opacity
-
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        defer { CATransaction.commit() }
-        layer.opacity = target
-        layer.removeAnimation(forKey: opacityKey)
-        guard animated, start != target else { return 0 }
-
-        let animation = CASpringAnimation(perceptualDuration: GlassHoverMotion.duration, bounce: 0)
-        animation.keyPath = "opacity"
-        animation.fromValue = start
-        animation.toValue = target
-        animation.duration = animation.settlingDuration
-        layer.add(animation, forKey: opacityKey)
-        return animation.duration
-    }
 }
 
 private struct GroupGridLayout: Equatable {
@@ -515,27 +418,19 @@ private struct GroupGridSurface: NSViewRepresentable {
 
         private weak var clip: NSClipView?
         private var configuration: GroupGridSurface?
-        private var cards: [Int: NSView] = [:]
-        private var spare: [NSView] = []
+        private let cards = GridCardPool()
         private var currentLayout: GroupGridLayout?
         private var currentItems: Range<Int> = 0..<0
         private var requiresRefresh = false
         private var nativeCards = false
         private var tracking: NSTrackingArea?
-        private var interaction: GroupGridInteractionHost?
+        private let hover = GroupGridHover()
         private var effects: GroupGridEffectsHost?
         private var renderedEffects: (id: String, frame: CGRect, buttonHovered: Bool,
                                       visibility: ArtworkPlaybackEffectVisibility)?
-        private var hoverBackdrop: GroupGridHoverBackdropHost?
-        private var fadingBackdrop: GroupGridHoverBackdropHost?
-        private var fadeRemoval: Task<Void, Never>?
-        private var interactionIndex: Int?
-        private var interactionButtonHovered: Bool?
-
         override var isFlipped: Bool { true }
 
         isolated deinit {
-            fadeRemoval?.cancel()
             NotificationCenter.default.removeObserver(self)
         }
 
@@ -544,12 +439,9 @@ private struct GroupGridSurface: NSViewRepresentable {
             configuration = next
             let useNative = next.appearance.usesNativeCards
             if useNative != nativeCards {
-                clearInteraction()
+                hover.clear()
                 clearPlaybackEffects()
-                for view in cards.values { view.removeFromSuperview() }
-                for view in spare { view.removeFromSuperview() }
-                cards.removeAll()
-                spare.removeAll()
+                cards.reset()
                 requiresRefresh = true
                 nativeCards = useNative
             }
@@ -570,7 +462,7 @@ private struct GroupGridSurface: NSViewRepresentable {
                 for name in [NSWindow.didResignKeyNotification, NSWindow.didBecomeKeyNotification] {
                     NotificationCenter.default.removeObserver(self, name: name, object: window)
                 }
-                clearInteraction()
+                hover.clear()
                 clearPlaybackEffects()
             }
             super.viewWillMove(toWindow: newWindow)
@@ -607,7 +499,7 @@ private struct GroupGridSurface: NSViewRepresentable {
         override func mouseEntered(with event: NSEvent) { updateInteraction(at: event.locationInWindow) }
         override func mouseMoved(with event: NSEvent) { updateInteraction(at: event.locationInWindow) }
         override func mouseExited(with event: NSEvent) {
-            clearInteraction(animateButton: true)
+            hover.clear(animateButton: true)
             reconcilePlaybackEffects()
         }
         @objc private func keyWindowChanged() { updateInteraction() }
@@ -642,48 +534,31 @@ private struct GroupGridSurface: NSViewRepresentable {
             requiresRefresh = false
 
             if refresh { clearPlaybackEffects() }
-            if refresh || interactionIndex.map({ !items.contains($0) }) == true { clearInteraction() }
-            for index in Array(cards.keys) where !items.contains(index) {
-                guard let view = cards.removeValue(forKey: index) else { continue }
-                view.isHidden = true
-                spare.append(view)
-            }
-
-            for index in items {
-                if let view = cards[index] {
-                    if refresh { render(view, index: index, layout: layout, configuration: configuration) }
-                } else if let view = spare.popLast() {
+            if refresh || hover.index.map({ !items.contains($0) }) == true { hover.clear() }
+            cards.display(items, refresh: refresh, create: { index in
+                let view: NSView
+                if nativeCards {
+                    view = NativeGroupCard()
                     render(view, index: index, layout: layout, configuration: configuration)
-                    view.isHidden = false
-                    cards[index] = view
                 } else {
-                    let view: NSView
-                    if nativeCards {
-                        view = NativeGroupCard()
-                        render(view, index: index, layout: layout, configuration: configuration)
-                    } else {
-                        let host = NSHostingView(rootView: card(configuration, index: index, width: layout.itemWidth))
-                        host.sizingOptions = []
-                        host.frame = layout.frame(for: index, rightToLeft: configuration.appearance.layoutDirection == .rightToLeft)
-                        view = host
-                    }
-                    if let interaction { addSubview(view, positioned: .below, relativeTo: interaction) }
-                    else { addSubview(view) }
-                    cards[index] = view
+                    let host = CardHost(rootView: card(configuration, index: index, width: layout.itemWidth))
+                    host.sizingOptions = []
+                    host.frame = layout.frame(for: index, rightToLeft: configuration.appearance.layoutDirection == .rightToLeft)
+                    view = host
                 }
-            }
-
-            for view in spare {
+                if let overlay = hover.overlay { addSubview(view, positioned: .below, relativeTo: overlay) }
+                else { addSubview(view) }
+                return view
+            }, update: { view, index in
+                render(view, index: index, layout: layout, configuration: configuration)
+            }, release: { view in
                 if let native = view as? NativeGroupCard {
                     native.releaseContent()
                 } else if let host = view as? CardHost, host.rootView.item != nil {
                     host.prepareForReuse()
                     host.rootView = card(configuration, index: nil, width: layout.itemWidth)
                 }
-            }
-            while spare.count > items.count, let unused = spare.popLast() {
-                unused.removeFromSuperview()
-            }
+            })
         }
 
         private func render(_ view: NSView, index: Int, layout: GroupGridLayout, configuration: GroupGridSurface) {
@@ -763,7 +638,7 @@ private struct GroupGridSurface: NSViewRepresentable {
 
         private func reconcilePlaybackEffects() {
             guard !requiresRefresh, let configuration, let track = configuration.currentEffectTrack,
-                  let (index, view) = cards.first(where: { configuration.items[$0.key].id == .track(track.id) }) else {
+                  let (index, view) = cards.visible.first(where: { configuration.items[$0.key].id == .track(track.id) }) else {
                 clearPlaybackEffects()
                 return
             }
@@ -785,7 +660,7 @@ private struct GroupGridSurface: NSViewRepresentable {
                 clearPlaybackEffects()
                 return
             }
-            let buttonHovered = interactionIndex == index
+            let buttonHovered = hover.index == index
             guard renderedEffects?.id != track.id || renderedEffects?.frame != frame
                     || renderedEffects?.buttonHovered != buttonHovered
                     || renderedEffects?.visibility != visibility else { return }
@@ -810,130 +685,26 @@ private struct GroupGridSurface: NSViewRepresentable {
         }
 
         private func updateInteraction(at location: NSPoint? = nil) {
-            let previousIndex = interactionIndex
+            let previousIndex = hover.index
             defer {
-                if location == nil || previousIndex != interactionIndex {
+                if location == nil || previousIndex != hover.index {
                     reconcilePlaybackEffects()
                 }
             }
             guard nativeCards, !requiresRefresh, let configuration, let window, window.isKeyWindow else {
-                clearInteraction()
+                hover.clear()
                 return
             }
             let point = convert(location ?? window.mouseLocationOutsideOfEventStream, from: nil)
             guard visibleRect.contains(point),
-                  let (index, view) = cards.first(where: { $0.value.frame.contains(point) }) else {
-                clearInteraction(animateButton: true)
+                  let (index, view) = cards.visible.first(where: { $0.value.frame.contains(point) }) else {
+                hover.clear(animateButton: true)
                 return
             }
-            let frame = view.frame
-            let buttonHovered: Bool?
-            if configuration.isPlaybackOnly {
-                let artwork = CGRect(x: frame.minX, y: frame.minY, width: frame.width, height: frame.width)
-                guard configuration.appearance.playbackEffectsVisible, artwork.contains(point) else {
-                    clearInteraction(animateButton: true)
-                    return
-                }
-                buttonHovered = true
-            } else if configuration.presentation == .list, let size = ArtworkPlaybackLayout.row.artworkSize {
-                let artwork = CGRect(x: frame.minX, y: frame.minY + BrowseGroupList.rowVerticalPadding,
-                                     width: size, height: size)
-                buttonHovered = ArtworkPlaybackLayout.row.buttonFrame(in: artwork).contains(point)
-            } else {
-                buttonHovered = nil
-            }
-            guard interactionIndex != index || interactionButtonHovered != buttonHovered else { return }
-            let root = card(configuration, index: index, width: frame.width, nativeCardHeight: frame.height,
-                            nativeButtonHovered: buttonHovered)
-            let entersRow = interactionIndex != index
-            let animated = !configuration.appearance.reduceMotion
-            let fadesButton = !entersRow && interactionButtonHovered == true && buttonHovered == false
-            let reversesFade = !entersRow && interaction?.isFading == true && buttonHovered == true
-            if entersRow {
-                clearInteraction()
-                interactionIndex = index
-                if !configuration.isPlaybackOnly {
-                    placeHoverBackdrop(behind: view, presentation: configuration.presentation, animated: animated)
-                }
-            }
-            interactionButtonHovered = buttonHovered
-            if interaction == nil {
-                let host = GroupGridInteractionHost(rootView: root)
-                host.sizingOptions = []
-                host.frame = frame
-                addSubview(host, positioned: .above, relativeTo: nil)
-                interaction = host
-            }
-            guard let interaction else { return }
-            interaction.restrictsHitToPlayButton = configuration.isPlaybackOnly
-            if fadesButton {
-                interaction.fadeOut(animated: animated) { [weak interaction] in
-                    interaction?.present(root, in: frame, animated: false)
-                }
-            } else {
-                let fadesIn = entersRow && buttonHovered == true
-                interaction.present(root, in: frame, animated: animated && (fadesIn || reversesFade), startsHidden: fadesIn)
-            }
-        }
-
-        private func placeHoverBackdrop(behind card: NSView, presentation: BrowseGroupPresentation, animated: Bool) {
-            let outset = presentation.hoverOutset
-            var content = card.frame
-            content.size.height -= presentation.dividerHeight
-            let frame = content.insetBy(dx: -outset.width, dy: -outset.height)
-            if let fadingBackdrop, fadingBackdrop.superview === self, fadingBackdrop.frame == frame {
-                fadeRemoval?.cancel()
-                self.fadingBackdrop = hoverBackdrop
-                hoverBackdrop = fadingBackdrop
-                fadingBackdrop.setGroupHoverOpacity(true, animated: animated)
-                return
-            }
-            let backdrop = GroupGridHoverBackdrop(outset: outset)
-            let host = hoverBackdrop ?? GroupGridHoverBackdropHost(rootView: backdrop)
-            if host.rootView.outset != outset { host.rootView = backdrop }
-            host.sizingOptions = []
-            host.frame = frame
-            addSubview(host, positioned: .below, relativeTo: card)
-            host.setGroupHoverOpacity(true, animated: animated, startsHidden: true)
-            hoverBackdrop = host
-        }
-
-        private func clearInteraction(animateButton: Bool = false) {
-            guard interactionIndex != nil else {
-                if !animateButton, let interaction, interaction.isFading, let configuration {
-                    interaction.conceal(with: card(configuration, index: nil, width: 0))
-                }
-                return
-            }
-            fadeRemoval?.cancel()
-            let spare = fadingBackdrop
-            spare?.removeFromSuperview()
-            fadingBackdrop = hoverBackdrop
-            hoverBackdrop = spare
-            if let fadingBackdrop {
-                let duration = fadingBackdrop.setGroupHoverOpacity(false, animated: configuration?.appearance.reduceMotion == false)
-                if duration == 0 {
-                    fadingBackdrop.removeFromSuperview()
-                } else {
-                    fadeRemoval = Task { @MainActor [weak fadingBackdrop] in
-                        do { try await Task.sleep(for: .seconds(duration)) }
-                        catch { return }
-                        fadingBackdrop?.removeFromSuperview()
-                    }
-                }
-            }
-            let buttonWasVisible = interactionButtonHovered == true || interaction?.isFading == true
-            interactionIndex = nil
-            interactionButtonHovered = nil
-            if let interaction, let configuration {
-                let empty = card(configuration, index: nil, width: 0)
-                if animateButton, buttonWasVisible, configuration.presentation == .list || configuration.isPlaybackOnly {
-                    interaction.fadeOut(animated: !configuration.appearance.reduceMotion) { [weak interaction] in
-                        interaction?.conceal(with: empty)
-                    }
-                } else {
-                    interaction.conceal(with: empty)
-                }
+            hover.update(at: point, index: index, above: view, presentation: configuration.presentation,
+                         playbackOnly: configuration.isPlaybackOnly, appearance: configuration.appearance) { index, frame, button in
+                card(configuration, index: index, width: frame.width, nativeCardHeight: frame.height,
+                     nativeButtonHovered: button)
             }
         }
     }

@@ -13,6 +13,7 @@ enum NativeActionsCheck {
         defer { window.contentView = nil }
         host.layoutSubtreeIfNeeded()
         guard !window.isVisible, !window.isKeyWindow else { throw Failure.unexpectedWindow }
+        try checkRecycling()
         let library = LibraryStore(storageURL: root.appending(path: "card.json"))
         let playback = PlaybackController(library: library, defaults: MemoryDefaults(), mode: .offline)
         let first = ArchitectureCheck.track("first")
@@ -36,7 +37,32 @@ enum NativeActionsCheck {
         guard window.titlebarAppearsTransparent else { throw Failure.opaqueTitlebar }
     }
 
+    private static func checkRecycling() throws {
+        let container = NSView()
+        let pool = GridCardPool()
+        func display(_ indices: Range<Int>) {
+            pool.display(indices, refresh: false, create: { index in
+                let view = NSTextField(labelWithString: String(index))
+                container.addSubview(view)
+                return view
+            }, update: { view, index in
+                (view as? NSTextField)?.stringValue = String(index)
+            }, release: { view in
+                (view as? NSTextField)?.stringValue = ""
+            })
+        }
+        display(0..<3)
+        let first = pool.visible[0]
+        display(1..<4)
+        guard first === pool.visible[3], (first as? NSTextField)?.stringValue == "3",
+              container.subviews.count == 3 else { throw Failure.reuse }
+        display(1..<3)
+        guard first?.isHidden == true, (first as? NSTextField)?.stringValue == "" else { throw Failure.release }
+        pool.reset()
+        guard container.subviews.isEmpty else { throw Failure.release }
+    }
+
     private enum Failure: Error {
-        case unexpectedWindow, opaqueTitlebar, menu, playNext, append
+        case unexpectedWindow, opaqueTitlebar, menu, playNext, append, reuse, release
     }
 }
