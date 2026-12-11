@@ -290,7 +290,8 @@ final class LibraryStore {
     }
 
     func lyrics(for track: AudioTrack) async throws -> LyricsDocument? {
-        guard let lease = access(track) else { return nil }
+        try Task.checkCancellation()
+        guard let lease = access(track) else { throw CocoaError(.fileReadNoPermission) }
         defer { withExtendedLifetime(lease) {} }
         return try await LyricsLoader.load(audioURL: track.url, relatedFileAccess: track.isTemporary)
     }

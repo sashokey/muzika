@@ -27,6 +27,17 @@ enum LibraryChecks {
             lastCompletedScan: .distantPast, issues: []
         ), to: index)
         let store = LibraryStore(storageURL: index)
+        let restricted = ArchitectureCheck.track("private", in: directory.appending(path: "blocked.musiclibrary"))
+        do {
+            _ = try await store.lyrics(for: restricted)
+            ArchitectureCheck.require(false, "An inaccessible track reports a lyric read error")
+        } catch is CocoaError {}
+        let cancelled = Task { @MainActor in try await store.lyrics(for: restricted) }
+        cancelled.cancel()
+        do {
+            _ = try await cancelled.value
+            ArchitectureCheck.require(false, "A cancelled lookup stops before reading an unavailable track")
+        } catch is CancellationError {}
         let before = store.catalogRevision
         store.removeSource(source)
         ArchitectureCheck.require(store.track(id: song.id) == nil && before != store.catalogRevision,

@@ -27,6 +27,7 @@ private struct InstrumentalTransitionCheck {
 
     private func run() async throws {
         try checkSequentialTiming()
+        try await checkLoading()
         let rect = CGRect(x: 0, y: 0, width: 460, height: 400)
         let window = CheckPanel(contentRect: rect, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
         let view = TimedLyricsScrollView(frame: rect)
@@ -263,6 +264,58 @@ private struct InstrumentalTransitionCheck {
         let apple = try require(LyricsParser.parse(absolute), "Missing absolute lyrics")
         try expect(apple.lines.first?.words.first?.start == 3 && apple.lines.last?.start == 5,
                    "Apple lyrics must keep absolute timestamps")
+    }
+
+    private func checkLoading() async throws {
+        let files = FileManager.default
+        let directory = URL(filePath: CommandLine.arguments[0]).deletingLastPathComponent()
+            .appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try files.createDirectory(at: directory, withIntermediateDirectories: true)
+        let silentFLAC = try require(Data(base64Encoded:
+            "ZkxhQ4AAACIEAAQAAAAOAAAQCsRC8AAABAAAAAAAAAAAAAAAAAAAAAAA//ipGAAHAAAAAAAAdkY="
+        ), "Invalid silent FLAC fixture")
+        let track = directory.appending(path: "Track.flac")
+        try silentFLAC.write(to: track)
+
+        let missing = try await LyricsLoader.load(audioURL: track)
+        try expect(missing == nil, "An untagged track with no sidecars must report missing lyrics")
+
+        let cancelled = Task { @MainActor in try await LyricsLoader.load(audioURL: track) }
+        cancelled.cancel()
+        do {
+            _ = try await cancelled.value
+            throw Failure(description: "A cancelled lookup completed")
+        } catch is CancellationError {}
+
+        let malformed = directory.appending(path: "Track.lrc")
+        try Data("<tt><body><p>Unclosed".utf8).write(to: malformed)
+        try await expectReadFailure(track, "Malformed TTML must report a read failure")
+        let saved = directory.appending(path: "Track.MLRC")
+        try Data([0, 1, 0, 2]).write(to: saved)
+        try await expectReadFailure(track, "Binary sidecar contents were displayed as lyrics")
+        try Data("[00:01.00]Saved".utf8).write(to: saved)
+        let fallback = try await LyricsLoader.load(audioURL: track)
+        try expect(fallback?.activeLine(at: 1.5)?.text == "Saved", "A malformed sidecar blocked saved lyrics")
+
+        let other = directory.appending(path: "Other.flac")
+        try silentFLAC.write(to: other)
+        try files.createDirectory(at: directory.appending(path: "Other.mlrc"), withIntermediateDirectories: false)
+        try await expectReadFailure(other, "An unreadable sidecar was reported as missing")
+        try Data("Local".utf8).write(to: directory.appending(path: "Other.lrc"))
+        let local = try await LyricsLoader.load(audioURL: other)
+        try expect(local?.lines.first?.text == "Local", "An unreadable supplement hid valid base lyrics")
+        try await expectReadFailure(directory.appending(path: "Missing.flac"), "An unavailable track was reported as untagged")
+    }
+
+    private func expectReadFailure(_ url: URL, _ message: String) async throws {
+        do {
+            _ = try await LyricsLoader.load(audioURL: url)
+        } catch is CancellationError {
+            throw Failure(description: "A read failure was reported as cancellation")
+        } catch {
+            return
+        }
+        throw Failure(description: message)
     }
 
     private func checkUntimedScroll() async throws {
