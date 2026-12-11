@@ -275,9 +275,7 @@ private struct LibraryPages<Settings: View>: View {
             guard response == .OK else { return }
             let urls = panel.urls
             Task { @MainActor in
-                for url in urls {
-                    await library.addSource(url)
-                }
+                await library.addSources(urls)
             }
         }
     }

@@ -60,19 +60,21 @@ final class LibraryStore {
     }
 
     func addSource(_ url: URL) async {
+        await addSources([url])
+    }
+
+    func addSources(_ urls: [URL]) async {
         guard canWriteIndex else { return }
-        guard url.isFileURL, let lease = SecurityScopeLease(url: url),
-              (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else {
-            scanError = String(localized: "Select a readable local folder.")
+        let selection = LibraryFolderSelection(urls, excluding: sources)
+        guard !selection.sources.isEmpty else {
+            if let error = selection.error { scanError = error }
             return
         }
-        let source = LibrarySource(url: url, lease: lease)
-        guard !sources.contains(where: { $0.url.path == source.url.path }) else { return }
-        sources.append(source)
+        defer { withExtendedLifetime(selection) {} }
+        sources.append(contentsOf: selection.sources)
         sourceWatcher?.watch(sources)
         persist()
-        await rescan()
-        withExtendedLifetime(lease) {}
+        await runScan(mode: .index, initialError: selection.error)
     }
 
     func removeSource(_ source: LibrarySource) {
@@ -124,10 +126,10 @@ final class LibraryStore {
         scanProgress = nil
     }
 
-    private func runScan(mode: LibraryScanMode) async {
+    private func runScan(mode: LibraryScanMode, initialError: String? = nil) async {
         guard canWriteIndex else { return }
         stopScan()
-        scanError = nil
+        scanError = initialError
         guard !sources.isEmpty else { return }
         isScanning = true
         let generation = scanGeneration
@@ -172,7 +174,7 @@ final class LibraryStore {
             version: 1, sources: scannedSources, files: Array(indexedFiles.values),
             lastCompletedScan: completedAt, issues: issues
         )
-        scanError = report.errors.summary
+        if let summary = report.errors.summary { appendScanError(summary) }
         guard persist(snapshot) else {
             stopScan()
             if automaticScanPending { scheduleAutomaticScan() }
