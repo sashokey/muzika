@@ -22,6 +22,12 @@ enum ArchitectureCheck {
         checkArtistsArrangement()
         try await checkReviewRegressions()
         try await checkArtistMetadata()
+        do {
+            try NativeActionsCheck.run(URL(filePath: CommandLine.arguments[1], directoryHint: .isDirectory))
+        } catch {
+            FileHandle.standardError.write(Data("Native actions: \(error)\n".utf8))
+            exit(1)
+        }
         print("Architecture checks passed")
     }
 
@@ -565,7 +571,7 @@ enum ArchitectureCheck {
     }
 }
 
-private final class MemoryDefaults: UserDefaults, @unchecked Sendable {
+final class MemoryDefaults: UserDefaults, @unchecked Sendable {
     private var values: [String: Any] = [:]
     private(set) var writes: [String: Int] = [:]
 

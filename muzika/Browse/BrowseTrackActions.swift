@@ -1,6 +1,56 @@
 import AppKit
 import SwiftUI
 
+enum TrackMenuAction: Hashable {
+    case play, shuffle, next, append, reveal
+
+    static func actions(count: Int, allowsPlayback: Bool) -> [Self] {
+        guard count > 0 else { return [] }
+        var result: [Self] = []
+        if allowsPlayback {
+            result.append(.play)
+            if count > 1 { result.append(.shuffle) }
+        }
+        result += [.next, .append]
+        if count == 1 { result.append(.reveal) }
+        return result
+    }
+
+    var title: String {
+        switch self {
+        case .play: String(localized: "Play")
+        case .shuffle: String(localized: "Shuffle")
+        case .next: String(localized: "Play Next")
+        case .append: String(localized: "Add to Queue")
+        case .reveal: String(localized: "Show in Finder")
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .play: "play"
+        case .shuffle: "shuffle"
+        case .next: "text.insert"
+        case .append: "text.append"
+        case .reveal: "folder"
+        }
+    }
+
+    @MainActor
+    func perform(on tracks: [AudioTrack], playback: PlaybackController) {
+        switch self {
+        case .play: playback.play(tracks, shuffled: false)
+        case .shuffle: playback.play(tracks, shuffled: true)
+        case .next: playback.addToQueue(tracks, next: true)
+        case .append: playback.addToQueue(tracks, next: false)
+        case .reveal:
+            if let track = tracks.first {
+                NSWorkspace.shared.activateFileViewerSelecting([track.url])
+            }
+        }
+    }
+}
+
 @MainActor
 struct PlayTracksMenu: View {
     let tracks: [AudioTrack]
@@ -8,18 +58,10 @@ struct PlayTracksMenu: View {
     var allowsPlayback = true
 
     var body: some View {
-        if allowsPlayback {
-            Button("Play", systemImage: "play") { playback.play(tracks, shuffled: false) }
-            if tracks.count > 1 {
-                Button("Shuffle", systemImage: "shuffle") { playback.play(tracks, shuffled: true) }
-            }
-        }
-        Button("Play Next", systemImage: "text.insert") { playback.addToQueue(tracks, next: true) }
-        Button("Add to Queue", systemImage: "text.append") { playback.addToQueue(tracks, next: false) }
-        if tracks.count == 1, let track = tracks.first {
-            Divider()
-            Button("Show in Finder", systemImage: "folder") {
-                NSWorkspace.shared.activateFileViewerSelecting([track.url])
+        ForEach(TrackMenuAction.actions(count: tracks.count, allowsPlayback: allowsPlayback), id: \.self) { action in
+            if action == .reveal { Divider() }
+            Button(action.title, systemImage: action.symbol) {
+                action.perform(on: tracks, playback: playback)
             }
         }
     }

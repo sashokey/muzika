@@ -261,18 +261,10 @@ final class NativeGroupCard: NSButton {
             menu.addItem(ActionItem(title: String(localized: "Open"), symbol: "arrow.right", invoke: select))
             menu.addItem(.separator())
         }
-        if select != nil {
-            menu.addItem(ActionItem(title: String(localized: "Play"), symbol: "play") { playback.play(tracks, shuffled: false) })
-            if tracks.count > 1 {
-                menu.addItem(ActionItem(title: String(localized: "Shuffle"), symbol: "shuffle") { playback.play(tracks, shuffled: true) })
-            }
-        }
-        menu.addItem(ActionItem(title: String(localized: "Play Next"), symbol: "text.insert") { playback.addToQueue(tracks, next: true) })
-        menu.addItem(ActionItem(title: String(localized: "Add to Queue"), symbol: "text.append") { playback.addToQueue(tracks, next: false) })
-        if tracks.count == 1, let track = tracks.first {
-            menu.addItem(.separator())
-            menu.addItem(ActionItem(title: String(localized: "Show in Finder"), symbol: "folder") {
-                NSWorkspace.shared.activateFileViewerSelecting([track.url])
+        for action in TrackMenuAction.actions(count: tracks.count, allowsPlayback: select != nil) {
+            if action == .reveal { menu.addItem(.separator()) }
+            menu.addItem(ActionItem(title: action.title, symbol: action.symbol) {
+                action.perform(on: tracks, playback: playback)
             })
         }
         if let getInfo {
