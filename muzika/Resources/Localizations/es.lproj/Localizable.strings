@@ -300,7 +300,6 @@
 "Unsupported library index version %lld." = "La versión %lld del índice de la biblioteca no es compatible.";
 "Up Next" = "A continuación";
 "Uses Spatial Audio when supported by your audio output." = "Usa audio espacial si la salida de audio es compatible.";
-"Version" = "Versión";
 "View" = "Visualización";
 "Volume" = "Volumen";
 "Weekly" = "Todas las semanas";

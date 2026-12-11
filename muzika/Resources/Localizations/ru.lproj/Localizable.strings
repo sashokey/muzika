@@ -300,7 +300,6 @@
 "Unsupported library index version %lld." = "Версия индекса медиатеки %lld не поддерживается.";
 "Up Next" = "Далее";
 "Uses Spatial Audio when supported by your audio output." = "Пространственное аудио используется, если его поддерживает устройство вывода звука.";
-"Version" = "Версия";
 "View" = "Вид";
 "Volume" = "Громкость";
 "Weekly" = "Еженедельно";

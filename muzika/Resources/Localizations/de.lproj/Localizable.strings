@@ -300,7 +300,6 @@
 "Unsupported library index version %lld." = "Die Version %lld des Mediathekindex wird nicht unterstützt.";
 "Up Next" = "Als Nächstes";
 "Uses Spatial Audio when supported by your audio output." = "3D-Audio wird verwendet, wenn das Ausgabegerät dies unterstützt.";
-"Version" = "Version";
 "View" = "Darstellung";
 "Volume" = "Lautstärke";
 "Weekly" = "Wöchentlich";

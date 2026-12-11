@@ -300,7 +300,6 @@
 "Unsupported library index version %lld." = "不支持版本為%lld的資料庫索引。";
 "Up Next" = "待播清單";
 "Uses Spatial Audio when supported by your audio output." = "音訊輸出設備支持時使用空間音訊。";
-"Version" = "版本";
 "View" = "顯示";
 "Volume" = "音量";
 "Weekly" = "每周";

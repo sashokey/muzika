@@ -300,7 +300,6 @@
 "Unsupported library index version %lld." = "إصدار فهرس المكتبة غير مدعوم (%lld).";
 "Up Next" = "التالي";
 "Uses Spatial Audio when supported by your audio output." = "يُستخدم الصوت المكاني إذا كان إخراج الصوت يدعمه.";
-"Version" = "الإصدار";
 "View" = "عرض";
 "Volume" = "مستوى الصوت";
 "Weekly" = "أسبوعيًا";

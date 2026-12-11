@@ -300,7 +300,6 @@
 "Unsupported library index version %lld." = "지원되지 않는 보관함 색인 버전입니다(%lld).";
 "Up Next" = "다음 재생";
 "Uses Spatial Audio when supported by your audio output." = "오디오 출력 기기에서 지원하는 경우 공간 음향을 사용합니다.";
-"Version" = "버전";
 "View" = "보기";
 "Volume" = "음량";
 "Weekly" = "매주";

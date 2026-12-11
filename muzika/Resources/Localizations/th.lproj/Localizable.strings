@@ -300,7 +300,6 @@
 "Unsupported library index version %lld." = "ไม่รองรับดัชนีคลังเพลงรุ่น %lld";
 "Up Next" = "รายการถัดไป";
 "Uses Spatial Audio when supported by your audio output." = "ใช้เสียงตามตำแหน่งเมื่ออุปกรณ์ส่งออกเสียงรองรับ";
-"Version" = "เวอร์ชั่น";
 "View" = "มุมมอง";
 "Volume" = "ระดับเสียง";
 "Weekly" = "ทุกสัปดาห์";

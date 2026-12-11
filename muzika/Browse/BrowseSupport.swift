@@ -282,7 +282,6 @@ struct OfflineTrackFilters: Equatable {
         }
 
         func matches(_ track: AudioTrack) -> Bool {
-            if self == .all { return true }
             let knownLossless = ["FLAC", "ALAC", "PCM", "WAV", "WAVE", "AIFF", "AIF", "AIFC", "CAF",
                                  "APE", "WV", "WAVPACK", "TTA"]
             let knownLossy = ["MP3", "MP2", "AAC", "AC-3", "E-AC-3", "OPUS", "VORBIS", "OGG", "MPC", "WMA"]

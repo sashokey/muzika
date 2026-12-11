@@ -300,7 +300,6 @@
 "Unsupported library index version %lld." = "Phiên bản chỉ mục thư viện %lld không được hỗ trợ.";
 "Up Next" = "Sẽ phát tiếp theo";
 "Uses Spatial Audio when supported by your audio output." = "Sử dụng Âm thanh không gian khi đầu ra âm thanh của bạn hỗ trợ.";
-"Version" = "Phiên bản";
 "View" = "Xem";
 "Volume" = "Âm lượng";
 "Weekly" = "Hằng tuần";

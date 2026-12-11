@@ -300,7 +300,6 @@
 "Unsupported library index version %lld." = "不支持版本为%lld的资料库索引。";
 "Up Next" = "接下来播放";
 "Uses Spatial Audio when supported by your audio output." = "音频输出设备支持时使用空间音频。";
-"Version" = "版本";
 "View" = "显示";
 "Volume" = "音量";
 "Weekly" = "每周";

@@ -19,7 +19,6 @@ final class NativeGroupCard: NSButton {
     private let arrow = CALayer()
     private let divider = CALayer()
     private var item: BrowseGridItem?
-    private weak var library: LibraryStore?
     private weak var playback: PlaybackController?
     private var select: (() -> Void)?
     private var getInfo: (() -> Void)?
@@ -79,7 +78,6 @@ final class NativeGroupCard: NSButton {
                    playArtwork: (() -> Void)?) {
         let hadPrimaryAction = self.select != nil
         self.item = item
-        self.library = library
         self.playback = playback
         self.select = select
         self.getInfo = getInfo

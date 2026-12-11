@@ -300,7 +300,6 @@
 "Unsupported library index version %lld." = "Arşiv dizininin %lld. sürümü desteklenmiyor.";
 "Up Next" = "Sıradaki";
 "Uses Spatial Audio when supported by your audio output." = "Ses çıkış aygıtı destekliyorsa Uzamsal Ses kullanılır.";
-"Version" = "Sürüm";
 "View" = "Görüntü";
 "Volume" = "Ses düzeyi";
 "Weekly" = "Her hafta";

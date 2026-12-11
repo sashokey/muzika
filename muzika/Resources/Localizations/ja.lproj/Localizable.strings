@@ -300,7 +300,6 @@
 "Unsupported library index version %lld." = "ライブラリ索引のバージョン%lldには対応していません。";
 "Up Next" = "次に再生";
 "Uses Spatial Audio when supported by your audio output." = "オーディオ出力が対応している場合は、空間オーディオを使用します。";
-"Version" = "バージョン";
 "View" = "表示";
 "Volume" = "音量";
 "Weekly" = "毎週";
