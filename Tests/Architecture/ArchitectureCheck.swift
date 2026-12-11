@@ -32,6 +32,8 @@ enum ArchitectureCheck {
             if !value { failures.append(message) }
         }
         try checkDisconnectedQueue(root, check)
+        try checkHistoryChanges(root, check)
+        try checkInterruptedHistory(root, check)
         if !failures.isEmpty {
             FileHandle.standardError.write(Data((failures.joined(separator: "\n") + "\n").utf8))
             exit(1)
@@ -73,6 +75,55 @@ enum ArchitectureCheck {
         let edited = PlaybackController(library: library, defaults: defaults, mode: .offline)
         edited.restore()
         check(edited.queue == Array(order.prefix(2)), "Explicit removal was lost")
+    }
+
+    @MainActor
+    private static func checkHistoryChanges(_ root: URL, _ check: (Bool, String) -> Void) throws {
+        let file = root.appending(path: "legacy-history.json")
+        let old = ListeningEvent(trackID: "previous", timestamp: .distantPast, title: "Older",
+                                 artist: "Artist", seconds: 45, started: true)
+        let legacy = try JSONEncoder().encode([old])
+        try legacy.write(to: file)
+        let defaults = MemoryDefaults()
+        let history = HistoryStore(file: file, defaults: defaults)
+        let song = track("updated")
+        history.started(song)
+        history.listened(song, seconds: 4)
+        history.flush()
+        history.listened(song, seconds: 3)
+        history.started(song)
+        history.listened(song, seconds: 2)
+        history.flush()
+        history.flush()
+        check(try Data(contentsOf: file) == legacy, "Saving a new event rewrote unrelated legacy data")
+        let read = HistoryStore(file: file, defaults: defaults)
+        check(read.events.map(\.seconds) == [45, 7, 2] && read.events.map(\.id) == history.events.map(\.id),
+              "Repeated flushes duplicated or reordered events")
+        let rows = read.rankings(in: [song])
+        check(rows.first?.count == 2 && rows.first?.seconds == 9, "History totals changed after reopening")
+    }
+
+    @MainActor
+    private static func checkInterruptedHistory(_ root: URL, _ check: (Bool, String) -> Void) throws {
+        for damaged in [false, true] {
+            let file = root.appending(path: "interrupted-\(damaged).json")
+            let database = file.appendingPathExtension("sqlite")
+            let old = ListeningEvent(trackID: "previous", timestamp: .distantPast, title: "Older",
+                                     artist: "Artist", seconds: 45, started: true)
+            try JSONEncoder().encode([old]).write(to: file)
+            let bytes = damaged ? Data("incompatible content".utf8) : Data()
+            try bytes.write(to: database)
+            let history = HistoryStore(file: file, defaults: MemoryDefaults())
+            check(history.events.first?.id == old.id, "An interrupted database hid valid older plays")
+            history.listened(track("new"), seconds: 3)
+            history.flush()
+            if damaged {
+                check(try Data(contentsOf: database) == bytes, "Opening a damaged journal replaced it")
+            } else {
+                let read = HistoryStore(file: file, defaults: MemoryDefaults())
+                check(read.events.map(\.seconds) == [45, 3], "An interrupted initial write blocked future saves")
+            }
+        }
     }
 
     private static func checkQueue() throws {

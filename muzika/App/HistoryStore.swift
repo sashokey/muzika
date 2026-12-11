@@ -36,7 +36,8 @@ final class HistoryStore {
     @ObservationIgnored private var homeRepeat = HomeRepeatIndex()
     @ObservationIgnored private var pendingStart: (id: String, date: Date)?
     @ObservationIgnored private var currentEventIndex: Int?
-    @ObservationIgnored private let file: URL
+    @ObservationIgnored private let journal: HistoryJournal
+    @ObservationIgnored private var firstChangedEvent: Int?
     @ObservationIgnored private let canSave: Bool
     @ObservationIgnored private var pendingSave: Task<Void, Never>?
 
@@ -45,19 +46,13 @@ final class HistoryStore {
         let target = file ?? URL.applicationSupportDirectory
             .appending(path: "muzika", directoryHint: .isDirectory)
             .appending(path: "listening.json")
-        self.file = target
-        let loaded: [ListeningEvent]?
-        do {
-            loaded = try JSONDecoder().decode([ListeningEvent].self, from: Data(contentsOf: target))
-        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
-            loaded = []
-        } catch {
-            loaded = nil
-        }
-        events = loaded ?? []
-        canSave = loaded != nil
+        let journal = HistoryJournal(file: target)
+        self.journal = journal
+        let loaded = journal.restore()
+        events = loaded.events
+        canSave = loaded.canSave
         var seen = Set<AudioTrack.ID>()
-        recentTrackIDs = (loaded ?? []).reversed().compactMap { event in
+        recentTrackIDs = loaded.events.reversed().compactMap { event in
             seen.insert(event.trackID).inserted ? event.trackID : nil
         }
         refreshHomeRepeat()
@@ -97,6 +92,7 @@ final class HistoryStore {
         let affectsRepeat = homeRepeat.record(event, newOccurrence: newOccurrence)
         if newOccurrence { updateHomeRefreshDate() }
         if affectsRepeat { updateHomeRepeatGroups() }
+        if firstChangedEvent == nil { firstChangedEvent = currentEventIndex }
         scheduleSave()
     }
 
@@ -185,11 +181,15 @@ final class HistoryStore {
     func flush() {
         pendingSave?.cancel()
         pendingSave = nil
+        enqueueChanges()
+        journal.waitForWrites()
+    }
+
+    private func enqueueChanges() {
         guard canSave else { return }
-        do {
-            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try JSONEncoder().encode(events).write(to: file, options: .atomic)
-        } catch {}
+        let updates = firstChangedEvent.map { Array(events[$0...]) } ?? []
+        firstChangedEvent = nil
+        journal.enqueue(updates)
     }
 
     private func events(since: Date?) -> [ListeningEvent] {
@@ -202,7 +202,8 @@ final class HistoryStore {
         pendingSave = Task { [weak self] in
             do {
                 try await Task.sleep(for: .seconds(10))
-                self?.flush()
+                self?.pendingSave = nil
+                self?.enqueueChanges()
             } catch {}
         }
     }
