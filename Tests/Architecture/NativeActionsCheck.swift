@@ -33,9 +33,10 @@ enum NativeActionsCheck {
         guard playback.queue.map(\.track) == [first, middle, last] else { throw Failure.playNext }
         menu.performActionForItem(at: 1)
         guard playback.queue.map(\.track) == [first, middle, last, middle] else { throw Failure.append }
+        guard window.titlebarAppearsTransparent else { throw Failure.opaqueTitlebar }
     }
 
     private enum Failure: Error {
-        case unexpectedWindow, menu, playNext, append
+        case unexpectedWindow, opaqueTitlebar, menu, playNext, append
     }
 }

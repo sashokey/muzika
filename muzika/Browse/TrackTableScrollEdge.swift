@@ -1,42 +1,26 @@
 import AppKit
-import QuartzCore
 import SwiftUI
 
 extension View {
     func trackTableScrollEdge(underGlassHeader: Bool = true) -> some View {
-        background {
-            BrowseNativeScrollEdge(underGlassHeader: underGlassHeader)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-        }
-    }
-
-    func hideTitlebarScrollEdge(enabled: Bool = true) -> some View {
-        background {
-            if enabled {
-                BrowseNativeScrollEdge(hidesTitlebarBackdrop: true)
+        scrollEdgeEffectHidden(underGlassHeader, for: .top)
+            .background {
+                TrackTableRowSizing()
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }
-        }
     }
 }
 
-private struct BrowseNativeScrollEdge: NSViewRepresentable {
-    var underGlassHeader = false
-    var hidesTitlebarBackdrop = false
-
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+private struct TrackTableRowSizing: NSViewRepresentable {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.controlSize) private var controlSize
 
     func makeNSView(context: Context) -> Anchor { Anchor() }
 
     func updateNSView(_ view: Anchor, context: Context) {
-        view.hidesTitlebarBackdrop = hidesTitlebarBackdrop
-        view.masksTableBackdrop = underGlassHeader && !reduceTransparency
         view.useUniformRows = dynamicTypeSize == .large && controlSize == .regular
-        view.updateMasks()
+        view.synchronizeTable()
     }
 
     static func dismantleNSView(_ view: Anchor, coordinator: ()) {
@@ -44,11 +28,8 @@ private struct BrowseNativeScrollEdge: NSViewRepresentable {
     }
 
     final class Anchor: NSView {
-        var masksTableBackdrop = false
         var useUniformRows = false
-        var hidesTitlebarBackdrop = false
         private weak var scroll: NSScrollView?
-        private var masks: [ObjectIdentifier: RectangularLayerMask] = [:]
         private weak var rowSizingTable: NSTableView?
         private var rowHeightOverride: (original: CGFloat, uniform: CGFloat)?
         private var rowSizingTask: Task<Void, Never>?
@@ -59,7 +40,7 @@ private struct BrowseNativeScrollEdge: NSViewRepresentable {
             if window == nil {
                 releaseScroll()
             }
-            else { Task { @MainActor [weak self] in self?.updateMasks() } }
+            else { Task { @MainActor [weak self] in self?.synchronizeTable() } }
         }
 
         override func viewDidMoveToSuperview() {
@@ -70,7 +51,7 @@ private struct BrowseNativeScrollEdge: NSViewRepresentable {
 
         override func layout() {
             super.layout()
-            updateMasks()
+            synchronizeTable()
         }
 
         func dismantle() {
@@ -78,7 +59,7 @@ private struct BrowseNativeScrollEdge: NSViewRepresentable {
             releaseScroll()
         }
 
-        func updateMasks() {
+        func synchronizeTable() {
             guard !isDismantled, let window, !bounds.isEmpty else {
                 releaseScroll()
                 return
@@ -92,60 +73,15 @@ private struct BrowseNativeScrollEdge: NSViewRepresentable {
                     ancestor = view.superview
                 }
             }
-            guard let scroll else { return }
-            if hidesTitlebarBackdrop {
-                setRowSizingTable(nil)
-                updateMasks(in: scroll, retaining: nil, titlebarBottom: window.contentLayoutRect.maxY)
-                return
-            }
-            guard let table = scroll.documentView as? NSTableView else {
+            guard let table = scroll?.documentView as? NSTableView else {
                 releaseScroll()
                 return
             }
             updateRowSizing(for: table)
-            guard masksTableBackdrop, let header = table.headerView, header.window === window else {
-                for mask in masks.values { mask.restore() }
-                masks.removeAll()
-                return
-            }
-            let frame = scroll.convert(scroll.bounds, to: nil)
-            let top = header.convert(header.bounds, to: nil).maxY + BrowseLayout.headerSpacing
-            let band = CGRect(x: frame.minX, y: frame.minY, width: frame.width, height: top - frame.minY)
-            guard !band.isEmpty, band.maxY < frame.maxY else {
-                releaseScroll()
-                return
-            }
-            updateMasks(in: scroll, retaining: band)
-        }
-
-        private func updateMasks(in scroll: NSScrollView, retaining band: CGRect?, titlebarBottom: CGFloat? = nil) {
-            let frame = scroll.convert(scroll.bounds, to: nil)
-            var active: Set<ObjectIdentifier> = []
-            for view in scroll.subviews {
-                let name = String(describing: type(of: view))
-                let backdropFrame = view.convert(view.bounds, to: nil)
-                guard name == "BackdropView" || name == "NSScrollPocket",
-                      abs(backdropFrame.maxY - frame.maxY) < 1,
-                      !backdropFrame.isEmpty,
-                      let layer = view.layer else { continue }
-                if let titlebarBottom, backdropFrame.minY < titlebarBottom - 1 { continue }
-                let rect = band.map { view.convert($0, from: nil).intersection(view.bounds) } ?? .zero
-                guard band == nil || !rect.isEmpty else { continue }
-                let id = ObjectIdentifier(layer)
-                active.insert(id)
-                let mask = masks[id] ?? RectangularLayerMask(layer: layer)
-                mask.update(rect)
-                masks[id] = mask
-            }
-            for id in Array(masks.keys) where !active.contains(id) {
-                masks.removeValue(forKey: id)?.restore()
-            }
         }
 
         private func releaseScroll() {
             scroll = nil
-            for mask in masks.values { mask.restore() }
-            masks.removeAll()
             setRowSizingTable(nil)
         }
 
@@ -207,12 +143,10 @@ private struct BrowseNativeScrollEdge: NSViewRepresentable {
         }
 
         private func findScroll(in view: NSView, region: CGRect) -> NSScrollView? {
-            if let scroll = view as? NSScrollView, hidesTitlebarBackdrop || scroll.documentView is NSTableView {
+            if let scroll = view as? NSScrollView, scroll.documentView is NSTableView {
                 let frame = scroll.convert(scroll.bounds, to: nil)
                 let matchesWidth = abs(frame.minX - region.minX) < 1 && abs(frame.width - region.width) < 1
-                let fitsPaddedRegion = hidesTitlebarBackdrop && frame.minX >= region.minX - 1
-                    && frame.maxX <= region.maxX + 1
-                if matchesWidth || fitsPaddedRegion,
+                if matchesWidth,
                    frame.minY - 1 <= region.minY, frame.maxY + 1 >= region.maxY {
                     return scroll
                 }

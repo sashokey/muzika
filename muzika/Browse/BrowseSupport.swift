@@ -542,7 +542,7 @@ extension View {
             let topInset = geometry.safeAreaInsets.top
             self.contentMargins(.top, topInset, for: .scrollContent)
                 .contentMargins(.top, topInset, for: .scrollIndicators)
-                .hideTitlebarScrollEdge()
+                .scrollEdgeEffectHidden(true, for: .top)
                 .ignoresSafeArea(.container, edges: .top)
         }
     }
