@@ -35,7 +35,7 @@ final class HistoryStore {
     private static let continueKey = "appearance.continueListening"
     @ObservationIgnored private let defaults: UserDefaults
     private var recentTrackIDs: [AudioTrack.ID]
-    private var homeRepeatGroups: [[AudioTrack.ID]] = []
+    private var homeRepeatGroups: HomeRepeatIndex.Groups = []
     private(set) var homeRepeatRefreshDate: Date?
     @ObservationIgnored private var homeRepeat = HomeRepeatIndex()
     @ObservationIgnored private var pendingStart: (id: String, date: Date)?
@@ -94,9 +94,9 @@ final class HistoryStore {
                 recentTrackIDs = ids
             }
         }
-        let affectsRepeat = homeRepeat.record(event, newOccurrence: newOccurrence)
+        let groups = homeRepeat.record(event, newOccurrence: newOccurrence)
         if newOccurrence { updateHomeRefreshDate() }
-        if affectsRepeat { updateHomeRepeatGroups() }
+        if let groups { updateHomeRepeatGroups(groups) }
         if firstChangedEvent == nil { firstChangedEvent = currentEventIndex }
         scheduleSave()
     }
@@ -120,9 +120,9 @@ final class HistoryStore {
 
     func refreshHomeRepeat(now: Date = .now) {
         let cutoff = Calendar.current.date(byAdding: .day, value: -7, to: now) ?? .distantPast
-        guard homeRepeat.refresh(events, since: cutoff) else { return }
+        guard let groups = homeRepeat.refresh(events, since: cutoff) else { return }
         updateHomeRefreshDate()
-        updateHomeRepeatGroups()
+        updateHomeRepeatGroups(groups)
     }
 
     func systemTimeDidChange() {
@@ -153,8 +153,7 @@ final class HistoryStore {
         if date != homeRepeatRefreshDate { homeRepeatRefreshDate = date }
     }
 
-    private func updateHomeRepeatGroups() {
-        let groups = homeRepeat.groups()
+    private func updateHomeRepeatGroups(_ groups: HomeRepeatIndex.Groups) {
         if groups != homeRepeatGroups { homeRepeatGroups = groups }
     }
 
@@ -214,51 +213,75 @@ final class HistoryStore {
     }
 }
 
-private struct HomeRepeatIndex {
+struct HomeRepeatIndex {
+    typealias Groups = [[AudioTrack.ID]]
+
     private struct Total: Equatable {
         var count = 0
         var seconds = 0.0
     }
 
+    private struct ActivePlay {
+        let id: UUID
+        let trackID: AudioTrack.ID
+        let priorSeconds: Double
+        var nextRankSeconds: Double?
+    }
+
     private var cutoff = Date.distantFuture
     private(set) var oldest: Date?
     private var totals: [AudioTrack.ID: Total] = [:]
-    private var latest: (id: UUID, priorSeconds: Double)?
+    private var latest: ActivePlay?
 
-    mutating func refresh(_ events: [ListeningEvent], since date: Date) -> Bool {
+    mutating func refresh(_ events: [ListeningEvent], since date: Date) -> Groups? {
         let expired = oldest.map { $0 < date } ?? false
         let movedEarlier = date < cutoff
         cutoff = date
-        guard expired || movedEarlier else { return false }
+        guard expired || movedEarlier else { return nil }
         oldest = nil
         latest = nil
         totals.removeAll(keepingCapacity: true)
         for event in events where event.timestamp >= cutoff {
-            _ = record(event, newOccurrence: true)
+            _ = add(event)
         }
-        return true
+        return rebuildGroups()
     }
 
-    mutating func record(_ event: ListeningEvent, newOccurrence: Bool) -> Bool {
-        guard event.timestamp >= cutoff else { return false }
-        var total = totals[event.trackID, default: Total()]
+    mutating func record(_ event: ListeningEvent, newOccurrence: Bool) -> Groups? {
+        guard event.timestamp >= cutoff else { return nil }
         if newOccurrence {
-            latest = (event.id, total.seconds)
-            total.seconds += event.seconds
-            if event.started { total.count += 1 }
-            oldest = min(oldest ?? event.timestamp, event.timestamp)
-        } else if let latest, latest.id == event.id {
-            total.seconds = latest.priorSeconds + event.seconds
+            let total = add(event)
+            return total.count > 1 ? rebuildGroups() : nil
         }
+        guard let latest, latest.id == event.id, var total = totals[event.trackID] else { return nil }
+        let seconds = latest.priorSeconds + event.seconds
+        guard seconds > total.seconds else { return nil }
+        total.seconds = seconds
         totals[event.trackID] = total
-        return total.count > 1
+        guard let threshold = latest.nextRankSeconds, seconds >= threshold else { return nil }
+        return rebuildGroups()
     }
 
-    func groups() -> [[AudioTrack.ID]] {
+    private mutating func add(_ event: ListeningEvent) -> Total {
+        var total = totals[event.trackID, default: Total()]
+        latest = ActivePlay(id: event.id, trackID: event.trackID, priorSeconds: total.seconds)
+        total.seconds += event.seconds
+        if event.started { total.count += 1 }
+        oldest = min(oldest ?? event.timestamp, event.timestamp)
+        totals[event.trackID] = total
+        return total
+    }
+
+    private mutating func rebuildGroups() -> Groups {
         let ranked = totals.filter { $0.value.count > 1 }.sorted {
             if $0.value.count != $1.value.count { return $0.value.count > $1.value.count }
             if $0.value.seconds != $1.value.seconds { return $0.value.seconds > $1.value.seconds }
             return $0.key < $1.key
+        }
+        if let id = latest?.trackID, let current = totals[id] {
+            latest?.nextRankSeconds = ranked.last {
+                $0.key != id && $0.value.count == current.count && $0.value.seconds >= current.seconds
+            }?.value.seconds
         }
         var result: [[AudioTrack.ID]] = []
         var previous: Total?

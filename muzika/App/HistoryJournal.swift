@@ -14,13 +14,7 @@ nonisolated final class HistoryJournal: Sendable {
     }
 
     func restore() -> (events: [ListeningEvent], canSave: Bool) {
-        var older: [ListeningEvent] = []
-        do {
-            older = try JSONDecoder().decode([ListeningEvent].self, from: Data(contentsOf: legacy))
-        } catch CocoaError.fileReadNoSuchFile {
-        } catch {
-            return ((try? readJournal()) ?? [], false)
-        }
+        let older = (try? JSONDecoder().decode([ListeningEvent].self, from: Data(contentsOf: legacy))) ?? []
         do {
             return (older + (try readJournal()), true)
         } catch {
