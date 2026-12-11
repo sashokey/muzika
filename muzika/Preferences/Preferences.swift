@@ -165,7 +165,7 @@ enum PreferencesItem: String, CaseIterable, Identifiable {
         var exactMatches: [Self] = []
         var titleMatches: [Self] = []
         var relatedMatches: [Self] = []
-        for item in allCases {
+        for item in allCases where item != .license || ApplicationMetadata.licenseURL != nil {
             let title = item.title
             let keywords = "\(title) \(item.page.title) \(item.searchTerms) \(item.rawValue) \(item.page.rawValue)"
             if title.compare(normalized, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame {

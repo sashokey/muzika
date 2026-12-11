@@ -29,7 +29,11 @@ struct TrackListening: Identifiable {
 @Observable
 final class HistoryStore {
     private(set) var events: [ListeningEvent]
-    var continueListening: Bool
+    var continueListening: Bool {
+        didSet { defaults.set(continueListening, forKey: Self.continueKey) }
+    }
+    private static let continueKey = "appearance.continueListening"
+    @ObservationIgnored private let defaults: UserDefaults
     private var recentTrackIDs: [AudioTrack.ID]
     private var homeRepeatGroups: [[AudioTrack.ID]] = []
     private(set) var homeRepeatRefreshDate: Date?
@@ -42,7 +46,8 @@ final class HistoryStore {
     @ObservationIgnored private var pendingSave: Task<Void, Never>?
 
     init(file: URL? = nil, defaults: UserDefaults = .standard) {
-        continueListening = defaults.object(forKey: "appearance.continueListening") as? Bool ?? true
+        self.defaults = defaults
+        continueListening = defaults.object(forKey: Self.continueKey) as? Bool ?? true
         let target = file ?? URL.applicationSupportDirectory
             .appending(path: "muzika", directoryHint: .isDirectory)
             .appending(path: "listening.json")

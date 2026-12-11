@@ -203,9 +203,6 @@ struct PreferencesView: View {
                 }
                 Section("Home") {
                     Toggle(PreferencesItem.continueListening.title, isOn: $history.continueListening)
-                        .onChange(of: history.continueListening) { _, value in
-                            UserDefaults.standard.set(value, forKey: "appearance.continueListening")
-                        }
                         .id(PreferencesItem.continueListening)
                 }
             }
@@ -289,7 +286,7 @@ struct PreferencesView: View {
                         LabeledContent(PreferencesItem.bundleVersion.title, value: bundleVersion)
                             .id(PreferencesItem.bundleVersion)
                     }
-                    if let url = Bundle.main.url(forResource: "LICENSE", withExtension: nil) {
+                    if let url = ApplicationMetadata.licenseURL {
                         LicenseDisclosure(url: url)
                             .id(PreferencesItem.license)
                     }

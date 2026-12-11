@@ -35,7 +35,15 @@ enum ArchitectureCheck {
         try checkDisconnectedQueue(root, check)
         try checkHistoryChanges(root, check)
         try checkInterruptedHistory(root, check)
+        let defaults = MemoryDefaults()
+        let settingsFile = root.appending(path: "settings.json")
+        let history = HistoryStore(file: settingsFile, defaults: defaults)
+        history.continueListening = false
+        check(!HistoryStore(file: settingsFile, defaults: defaults).continueListening,
+              "Continue listening did not use the injected preferences")
         checkQualitySorting(check)
+        check(!PreferencesItem.matching("GPL-3.0").contains(.license),
+              "Search returned a license row with no bundled license")
         if !failures.isEmpty {
             FileHandle.standardError.write(Data((failures.joined(separator: "\n") + "\n").utf8))
             exit(1)
