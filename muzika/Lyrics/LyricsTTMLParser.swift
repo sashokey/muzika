@@ -10,6 +10,7 @@ nonisolated enum LyricsTTMLParser {
         let name: String
         let attributes: [String: String]
         var contents: [Content] = []
+        var interval = Interval(begin: 0, end: nil, hasBegin: false)
 
         init(name: String, attributes: [String: String]) {
             self.name = Self.localName(name)
@@ -70,8 +71,9 @@ nonisolated enum LyricsTTMLParser {
 
     private struct Interval {
         let begin: Double
-        let end: Double?
+        var end: Double?
         let hasBegin: Bool
+        var sequential = false
     }
 
     private struct Timing {
@@ -96,7 +98,8 @@ nonisolated enum LyricsTTMLParser {
             }
         }
 
-        func interval(_ node: Element, in parent: Interval, reference: Double? = nil) -> Interval {
+        func resolve(_ node: Element, in parent: Interval, reference: Double? = nil) {
+            guard !Task.isCancelled else { return }
             let origin = absolute ? 0 : (reference ?? parent.begin)
             let beginOffset = seconds(node["begin"])
             let endOffset = seconds(node["end"])
@@ -107,11 +110,42 @@ nonisolated enum LyricsTTMLParser {
                 endOffset.map { origin + $0 },
                 duration.map { begin + $0 }
             ]
-            return Interval(
+            node.interval = Interval(
                 begin: begin,
                 end: candidates.compactMap { $0 }.min(),
-                hasBegin: parent.hasBegin || reference != nil || beginOffset != nil || endOffset != nil || duration != nil
+                hasBegin: parent.hasBegin || reference != nil || beginOffset != nil || endOffset != nil || duration != nil,
+                sequential: !absolute && node["timeContainer"] == "seq"
             )
+            let implicitEnd = resolveChildren(of: node, in: parent)
+            if !absolute, endOffset == nil, duration == nil, let implicitEnd {
+                node.interval.end = implicitEnd
+            }
+        }
+
+        private func resolveChildren(of node: Element, in parent: Interval) -> Double? {
+            let sequential = node.interval.sequential
+            var latestEnd: Double?
+            var indefinite = false
+            var textOnly = true
+            for content in node.contents {
+                switch content {
+                case .text(let text):
+                    if !sequential, text.contains(where: { !$0.isWhitespace }) { indefinite = true }
+                case .element(let child):
+                    textOnly = false
+                    if child.name == "br" { continue }
+                    resolve(child, in: node.interval, reference: sequential ? latestEnd : nil)
+                    if let end = child.interval.end {
+                        latestEnd = max(latestEnd ?? end, end)
+                    } else {
+                        indefinite = true
+                    }
+                }
+            }
+            if textOnly, node.name == "span", parent.sequential {
+                return min(node.interval.begin, node.interval.end ?? node.interval.begin)
+            }
+            return indefinite ? nil : latestEnd
         }
 
         private func seconds(_ expression: String?) -> Double? {
@@ -200,51 +234,44 @@ nonisolated enum LyricsTTMLParser {
         guard parser.parse(), let root = reader.root, root.name == "tt",
               !Task.isCancelled else { return nil }
         let timing = Timing(root: root)
-        let initial = Interval(begin: 0, end: nil, hasBegin: false)
         let supplements = headSupplements(root)
         var lines: [LyricsLine] = []
         for case .element(let body) in root.contents where body.name == "body" {
-            read(body, in: initial, timing: timing, supplements: supplements, into: &lines)
+            timing.resolve(body, in: root.interval)
+            read(body, timing: timing, supplements: supplements, into: &lines)
         }
         return lines.isEmpty ? nil : LyricsDocument(lines: lines)
     }
 
-    @discardableResult
     private static func read(
-        _ node: Element, in parent: Interval, timing: Timing,
-        reference: Double? = nil, supplements: [String: [Purpose: Element]], into lines: inout [LyricsLine]
-    ) -> Double? {
-        guard !Task.isCancelled else { return nil }
-        let interval = timing.interval(node, in: parent, reference: reference)
+        _ node: Element, timing: Timing,
+        supplements: [String: [Purpose: Element]], into lines: inout [LyricsLine]
+    ) {
+        guard !Task.isCancelled else { return }
         if node.name == "p" {
-            readLine(node, in: interval, timing: timing, supplements: supplements, into: &lines)
-            return interval.end
+            readLine(node, timing: timing, supplements: supplements, into: &lines)
+            return
         }
-        let sequential = node["timeContainer"] == "seq" && !timing.absolute
-        var cursor: Double?
-        var lastEnd: Double?
         for case .element(let child) in node.contents {
-            let end = read(child, in: interval, timing: timing, reference: cursor, supplements: supplements, into: &lines)
-            if sequential { cursor = end }
-            if let end { lastEnd = max(lastEnd ?? end, end) }
+            read(child, timing: timing, supplements: supplements, into: &lines)
         }
-        return interval.end ?? lastEnd
     }
 
     private static func readLine(
-        _ node: Element, in interval: Interval, timing: Timing,
+        _ node: Element, timing: Timing,
         supplements: [String: [Purpose: Element]], into lines: inout [LyricsLine]
     ) {
+        let interval = node.interval
         var fields: [Purpose: Text] = [:]
-        var background: [(Element, Interval)] = []
-        collect(node, in: interval, timing: timing, purpose: .original, fields: &fields, background: &background)
+        var background: [Element] = []
+        collect(node, purpose: .original, fields: &fields, background: &background)
         let original = fields[.original]?.builder.finish()
         if let original, !original.text.isEmpty {
             let key = node["key"] ?? node["id"] ?? ""
             for purpose in [Purpose.translation, .pronunciation] where fields[purpose] == nil {
                 if let extra = supplements[key]?[purpose] {
-                    let extraInterval = timing.interval(extra, in: interval)
-                    collect(extra, in: extraInterval, timing: timing, purpose: purpose, fields: &fields, background: &background)
+                    timing.resolve(extra, in: interval)
+                    collect(extra, purpose: purpose, fields: &fields, background: &background)
                 }
             }
             let translation = fields[.translation]?.builder.finish()
@@ -252,41 +279,40 @@ nonisolated enum LyricsTTMLParser {
             lines.append(LyricsLine(
                 id: lines.count, text: original.text,
                 start: interval.hasBegin ? interval.begin : original.words.map(\.start).min(),
-                end: lineEnd(node, interval: interval, text: original.text, words: original.words), words: original.words,
+                end: lineEnd(node, text: original.text, words: original.words), words: original.words,
                 translation: translation.flatMap { $0.text.isEmpty ? nil : $0.text },
                 pronunciation: pronunciation.flatMap { $0.text.isEmpty ? nil : $0.text },
                 translationWords: translation?.words ?? [], pronunciationWords: pronunciation?.words ?? []
             ))
         }
-        for (element, span) in background {
+        for element in background {
+            let span = element.interval
             var fields: [Purpose: Text] = [:]
-            var nested: [(Element, Interval)] = []
-            collect(element, in: span, timing: timing, purpose: .original, fields: &fields, background: &nested)
+            var nested: [Element] = []
+            collect(element, purpose: .original, fields: &fields, background: &nested)
             guard let value = fields[.original]?.builder.finish(), !value.text.isEmpty else { continue }
             lines.append(LyricsLine(
                 id: lines.count, text: value.text, start: span.hasBegin ? span.begin : value.words.map(\.start).min(),
-                end: lineEnd(element, interval: span, text: value.text, words: value.words),
+                end: lineEnd(element, text: value.text, words: value.words),
                 words: value.words, isBackground: true
             ))
         }
     }
 
-    private static func lineEnd(_ node: Element, interval: Interval, text: String, words: [LyricsWord]) -> Double? {
+    private static func lineEnd(_ node: Element, text: String, words: [LyricsWord]) -> Double? {
         if node["end"] == nil, node["dur"] == nil,
            let end = LyricsLine.knownWordEnd(words, in: text) {
-            return min(end, interval.end ?? end)
+            return min(end, node.interval.end ?? end)
         }
-        return interval.end
+        return node.interval.end
     }
 
     private static func collect(
-        _ node: Element, in interval: Interval, timing: Timing, purpose: Purpose,
-        fields: inout [Purpose: Text], background: inout [(Element, Interval)]
+        _ node: Element, purpose: Purpose,
+        fields: inout [Purpose: Text], background: inout [Element]
     ) {
         guard !Task.isCancelled else { return }
         let position = fields[purpose, default: Text()].builder.count
-        let sequential = node["timeContainer"] == "seq" && !timing.absolute
-        var cursor: Double?
         for content in node.contents {
             switch content {
             case .text(let value):
@@ -296,17 +322,16 @@ nonisolated enum LyricsTTMLParser {
                     fields[purpose, default: Text()].newLine()
                     continue
                 }
-                let childTiming = timing.interval(child, in: interval, reference: cursor)
                 let childPurpose = Purpose(role: child.role)
                 if childPurpose == .background {
-                    background.append((child, childTiming))
+                    background.append(child)
                 } else {
                     let activePurpose = childPurpose == .original ? purpose : childPurpose
-                    collect(child, in: childTiming, timing: timing, purpose: activePurpose, fields: &fields, background: &background)
+                    collect(child, purpose: activePurpose, fields: &fields, background: &background)
                 }
-                if sequential { cursor = childTiming.end }
             }
         }
+        let interval = node.interval
         if node.name == "span", interval.hasBegin, node["begin"] != nil || node["end"] != nil || node["dur"] != nil {
             fields[purpose, default: Text()].builder.mark(from: position, start: interval.begin, end: interval.end)
         }

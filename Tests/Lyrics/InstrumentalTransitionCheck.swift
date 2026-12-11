@@ -26,6 +26,7 @@ private struct InstrumentalTransitionCheck {
     }
 
     private func run() async throws {
+        try checkSequentialTiming()
         let rect = CGRect(x: 0, y: 0, width: 460, height: 400)
         let window = CheckPanel(contentRect: rect, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
         let view = TimedLyricsScrollView(frame: rect)
@@ -221,6 +222,47 @@ private struct InstrumentalTransitionCheck {
         try expect(rows.allSatisfy { $0.animation(forKey: "lyrics-row-stagger") == nil },
                    "Reduce Motion must stop the scroll stagger")
         try await checkUntimedScroll()
+    }
+
+    private func checkSequentialTiming() throws {
+        let cases: [(String, Double)] = [
+            (#"<p><span dur="2s">One</span></p>"#, 2),
+            (#"<p dur="3s"><span dur="2s">One</span></p>"#, 3),
+            (#"<p timeContainer="seq"><span>Intro</span><span dur="1s">One</span></p>"#, 1),
+            (#"<div><p dur="2s">One</p><p begin="1s" dur="3s">Two</p></div>"#, 4),
+            (#"<div timeContainer="seq"><p dur="1s">One</p><p><span dur="2s">Two</span></p></div>"#, 3),
+        ]
+        for (first, end) in cases {
+            let source = #"<tt><body dur="10s"><div timeContainer="seq">\#(first)<p dur="1s">Next</p></div></body></tt>"#
+            let document = try require(LyricsParser.parse(source), "Missing sequential lines")
+            try expect(document.lines.last?.start == end && document.activeLine(at: end + 0.5)?.text == "Next",
+                       "Expected the next line at \(end)s after \(first), got \(String(describing: document.lines.last?.start))")
+        }
+
+        let spans = """
+        <tt><body><div timeContainer="seq">
+          <p timeContainer="seq"><span><span dur="2s">One</span></span> <span dur="1s">Two</span></p>
+          <p begin="1s" dur="1s">Three</p>
+        </div></body></tt>
+        """
+        let document = try require(LyricsParser.parse(spans), "Missing sequential words")
+        try expect(document.lines.first?.words.map(\.start) == [0, 2] && document.lines.first?.end == 3,
+                   "A nested span did not advance the next word")
+        try expect(document.lines.last?.start == 4 && document.lines.last?.end == 5,
+                   "The next paragraph did not start relative to the preceding words")
+
+        let mixed = #"<tt><body dur="10s"><p><span dur="2s">One</span> Two</p></body></tt>"#
+        let parallel = try require(LyricsParser.parse(mixed), "Missing mixed lyrics")
+        try expect(parallel.lines.first?.end == 10, "A timed word shortened an untimed parallel phrase")
+
+        let absolute = """
+        <tt xmlns:itunes="http://music.apple.com/lyric-ttml-internal"><body><div timeContainer="seq">
+          <p begin="2s" dur="2s"><span begin="3s" dur="1s">One</span></p><p begin="5s" dur="1s">Two</p>
+        </div></body></tt>
+        """
+        let apple = try require(LyricsParser.parse(absolute), "Missing absolute lyrics")
+        try expect(apple.lines.first?.words.first?.start == 3 && apple.lines.last?.start == 5,
+                   "Apple lyrics must keep absolute timestamps")
     }
 
     private func checkUntimedScroll() async throws {
