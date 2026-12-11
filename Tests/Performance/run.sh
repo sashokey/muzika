@@ -13,34 +13,10 @@ case "$mode" in
     *) printf '%s\n' "Unknown test mode: $mode" >&2; exit 2 ;;
 esac
 case "$report" in /*) ;; *) printf '%s\n' "The report path must be absolute." >&2; exit 2 ;; esac
-scratch="$(mktemp -d /tmp/muzika-performance.XXXXXXXX)"
-python3 - "$root/muzika" "$scratch" <<'PY'
-from pathlib import Path
-import re
-import sys
-
-source = Path(sys.argv[1])
-sandbox = Path(sys.argv[2])
-
-def replace(text, before, after):
-    if before not in text:
-        raise SystemExit(f"Cannot isolate performance fixture. Source changed: {before}")
-    return text.replace(before, after)
-
-for file in source.rglob("*.swift"):
-    text = file.read_text()
-    if file.name == "MuzikaApp.swift":
-        text = replace(text, "@main\n", "")
-    elif file.name in ["PreferencesView.swift", "LibrarySearchPage.swift", "ListeningBrowser.swift", "TrackBrowser.swift", "FolderBrowserPage.swift"]:
-        text = text.replace("UserDefaults.standard", "BenchmarkDefaults()")
-        text = re.sub(r'@AppStorage\(("[^"\n]+")\)', r'@AppStorage(\1, store: BenchmarkDefaults())', text)
-    target = sandbox / file.relative_to(source)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(text)
-PY
+scratch="$(mktemp -d "${TMPDIR:-/tmp}/muzika-performance.XXXXXXXX")"
 
 files=()
-while IFS= read -r -d "" file; do files+=("$file"); done < <(find "$scratch" -type f -name '*.swift' -print0)
+while IFS= read -r -d "" file; do files+=("$file"); done < <(find "$root/muzika" -type f -name '*.swift' ! -name MuzikaApp.swift -print0)
 xcrun swiftc -O -parse-as-library -swift-version 6 -target arm64-apple-macosx27.0 \
     -Xfrontend -disable-sandbox -module-cache-path "${MUZIKA_PERFORMANCE_MODULE_CACHE:-$scratch/module-cache}" \
     "$root/Tests/Performance/PerformanceProbe.swift" "$root/Tests/Performance/HomeScrollCheck.swift" \

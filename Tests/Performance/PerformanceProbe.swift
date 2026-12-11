@@ -18,7 +18,7 @@ final class BenchmarkDefaults: UserDefaults, @unchecked Sendable {
 
 enum BenchmarkPaths {
     static var scratch: URL {
-        URL(filePath: CommandLine.arguments[1], directoryHint: .isDirectory)
+        URL(filePath: CommandLine.arguments[1], directoryHint: .isDirectory).canonicalized
     }
 
     static var library: URL { scratch.appending(path: "library.json") }
@@ -26,6 +26,7 @@ enum BenchmarkPaths {
 }
 
 private final class PerformanceWindow: NSWindow {
+    override var occlusionState: NSWindow.OcclusionState { .visible }
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
 }
@@ -1067,6 +1068,7 @@ enum PerformanceProbe {
             )
             host = NSHostingView(rootView: AnyView(
                 MainWindow(state: state)
+                    .defaultAppStorage(defaults)
                     .environment(\.scenePhase, scenePhase)
             ))
             let size = NSSize(width: 1250, height: 860)
