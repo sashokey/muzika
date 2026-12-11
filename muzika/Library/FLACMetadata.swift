@@ -1,9 +1,16 @@
 import Foundation
 
 nonisolated struct FLACMetadata {
-    var comments: [String: String] = [:]
+    private var comments: [String: [String]] = [:]
     var artwork: Data?
     var bitsPerSample: Int?
+
+    subscript(tag: String) -> String? {
+        switch tag {
+        case "ARTIST", "ALBUMARTIST", "GENRE": comments[tag]?.joined(separator: ", ")
+        default: comments[tag]?.first
+        }
+    }
 
     static func load(_ url: URL, includeArtwork: Bool = false) throws -> Self {
         let handle = try FileHandle(forReadingFrom: url)
@@ -40,20 +47,22 @@ nonisolated struct FLACMetadata {
         return result
     }
 
-    private static func comments(in block: Data) -> [String: String] {
+    private static func comments(in block: Data) -> [String: [String]] {
         var reader = Reader(data: block)
         guard let vendorLength = reader.integer(littleEndian: true),
               reader.skip(Int(vendorLength)),
               let count = reader.integer(littleEndian: true) else { return [:] }
-        var result: [String: String] = [:]
+        var result: [String: [String]] = [:]
         for _ in 0..<count {
             guard let length = reader.integer(littleEndian: true),
-                  let data = reader.read(Int(length)),
-                  let item = String(data: data, encoding: .utf8) else { break }
-            guard let separator = item.firstIndex(of: "=") else { continue }
+                  let data = reader.read(Int(length)) else { break }
+            guard let item = String(data: data, encoding: .utf8),
+                  let separator = item.firstIndex(of: "=") else { continue }
             let key = item[..<separator].uppercased()
-            let value = String(item[item.index(after: separator)...])
-            if !value.isEmpty, result[key] == nil { result[key] = value }
+            let value = item[item.index(after: separator)...].trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !key.isEmpty, !value.isEmpty else { continue }
+            let tag = key == "ALBUM ARTIST" ? "ALBUMARTIST" : key
+            result[tag, default: []].append(value)
         }
         return result
     }

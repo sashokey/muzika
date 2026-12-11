@@ -37,7 +37,8 @@ nonisolated struct AudioTrack: Identifiable, Codable, Hashable, Sendable {
         AudioAlbumKey(title: Self.artistKey(album), artist: Self.artistKey(albumArtist.isEmpty ? artist : albumArtist))
     }
 
-    var codecTitle: String { codec == "Audio" ? String(localized: "Audio") : codec }
+    var audioCodec: AudioCodec { AudioCodec(storedName: codec) }
+    var codecTitle: String { codec == AudioCodec.unknown.rawValue ? String(localized: "Audio") : codec }
 
     var formattedBitDepth: String? {
         bitDepth.map { String(localized: "\($0)-bit") }

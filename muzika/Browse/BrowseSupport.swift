@@ -282,17 +282,12 @@ struct OfflineTrackFilters: Equatable {
         }
 
         func matches(_ track: AudioTrack) -> Bool {
-            let knownLossless = ["FLAC", "ALAC", "PCM", "WAV", "WAVE", "AIFF", "AIF", "AIFC", "CAF",
-                                 "APE", "WV", "WAVPACK", "TTA"]
-            let knownLossy = ["MP3", "MP2", "AAC", "AC-3", "E-AC-3", "OPUS", "VORBIS", "OGG", "MPC", "WMA"]
-            let codec = track.codec.uppercased()
-            let lossless = knownLossless.contains(codec)
-            let highResolution = lossless && ((track.bitDepth ?? 0) > 16 || (track.sampleRate ?? 0) > 48_000)
             switch self {
-            case .all: return true
-            case .highResolution: return highResolution
-            case .cd: return lossless
-            case .lossy: return knownLossy.contains(codec)
+            case .all: true
+            case .highResolution:
+                track.audioCodec.compression == .lossless && ((track.bitDepth ?? 0) > 16 || (track.sampleRate ?? 0) > 48_000)
+            case .cd: track.audioCodec.compression == .lossless
+            case .lossy: track.audioCodec.compression == .lossy
             }
         }
     }

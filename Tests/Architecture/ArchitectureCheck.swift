@@ -23,6 +23,7 @@ enum ArchitectureCheck {
         try await LibraryChecks.run(URL(filePath: CommandLine.arguments[1], directoryHint: .isDirectory))
         try await checkReviewRegressions()
         try await checkArtistMetadata()
+        try await MetadataChecks.run(URL(filePath: CommandLine.arguments[1], directoryHint: .isDirectory))
         try await HistoryChecks.run(URL(filePath: CommandLine.arguments[1], directoryHint: .isDirectory))
         do {
             try NativeActionsCheck.run(URL(filePath: CommandLine.arguments[1], directoryHint: .isDirectory))

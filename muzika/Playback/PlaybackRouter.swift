@@ -1,9 +1,5 @@
 @MainActor
 final class PlaybackRouter {
-    private static let sharedPCMCodecs: Set<String> = [
-        "AAC", "AIF", "AIFC", "AIFF", "ALAC", "CAF", "FLAC", "MP3", "PCM", "WAV", "WAVE",
-    ]
-
     let mode: PlaybackMode
     private(set) var transport: (any PlaybackTransport)?
     private var pcm: PCMPlayback? { transport as? PCMPlayback }
@@ -51,6 +47,6 @@ final class PlaybackRouter {
         if gapless || mode == .offline { return true }
         guard let channels = track.channels, (1...Int(PCMStreamFormat.channels)).contains(channels),
               let sampleRate = track.sampleRate, sampleRate > 0, sampleRate <= PCMStreamFormat.sampleRate else { return false }
-        return Self.sharedPCMCodecs.contains(track.codec)
+        return track.audioCodec.usesSharedPCM
     }
 }

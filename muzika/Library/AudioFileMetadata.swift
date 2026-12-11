@@ -3,10 +3,9 @@ import AVFoundation
 import Foundation
 
 nonisolated enum AudioFileMetadata {
-    static let supportedExtensions: Set<String> = [
-        "aac", "ac3", "aif", "aifc", "aiff", "caf", "eac3", "flac", "m4a", "m4b",
-        "mp2", "mp3", "mp4", "snd", "au", "wav", "wave"
-    ]
+    static let supportedExtensions = AudioCodec.pcmExtensions.union([
+        "aac", "ac3", "eac3", "flac", "m4a", "m4b", "mp2", "mp3", "mp4"
+    ])
 
     enum ReadError: LocalizedError {
         case unreadable(OSStatus)
@@ -39,13 +38,13 @@ nonisolated enum AudioFileMetadata {
         guard let duration, duration.isFinite, duration > 0 else { throw ReadError.empty }
         let bitrate = property(handle, kAudioFilePropertyBitRate, default: UInt32(0)).flatMap(positive)
         let info = infoDictionary(handle)
-        let flac = stream.mFormatID == kAudioFormatFLAC ? try? FLACMetadata.load(url) : nil
-        let values = flac?.comments ?? [:]
+        let codec = AudioCodec(formatID: stream.mFormatID)
+        let flac = codec == .flac ? try? FLACMetadata.load(url) : nil
         let items = flac == nil ? await metadata(at: url) : []
 
         func value(_ tags: [String], metadata identifiers: [String], info key: String? = nil) async -> String? {
             for tag in tags {
-                if let value = clean(values[tag]) { return value }
+                if let value = flac?[tag] { return value }
             }
             if let value = await text(in: items, identifiers) { return value }
             return key.flatMap { clean(info[$0]) }
@@ -54,12 +53,12 @@ nonisolated enum AudioFileMetadata {
         let title = await value(["TITLE"], metadata: ["common/title", "id3/TIT2", "itsk/©nam"], info: "title")
         let artist = await value(["ARTIST"], metadata: ["common/artist", "id3/TPE1", "itsk/©ART"], info: "artist") ?? ""
         let album = await value(["ALBUM"], metadata: ["common/albumName", "id3/TALB", "itsk/©alb"], info: "album") ?? ""
-        let albumArtist = await value(["ALBUMARTIST", "ALBUM ARTIST"], metadata: ["itsk/aART", "id3/TPE2"]) ?? ""
+        let albumArtist = await value(["ALBUMARTIST"], metadata: ["itsk/aART", "id3/TPE2"]) ?? ""
         let genre = await value(["GENRE"], metadata: ["id3/TCON", "itsk/©gen"], info: "genre") ?? ""
         let date = await value(["DATE", "YEAR", "ORIGINALDATE"], metadata: ["itsk/©day", "id3/TDRC", "id3/TYER", "common/creationDate"], info: "year")
             ?? clean(info["recorded date"])
-        let disc = position(clean(values["DISCNUMBER"]) ?? clean(values["DISC"]))
-        let track = position(clean(values["TRACKNUMBER"]) ?? clean(values["TRACK"]))
+        let disc = position(flac?["DISCNUMBER"] ?? flac?["DISC"])
+        let track = position(flac?["TRACKNUMBER"] ?? flac?["TRACK"])
         let nativeDisc = await position(in: items, ["itsk/disk", "id3/TPOS"])
         let nativeTrack = await position(in: items, ["itsk/trkn", "id3/TRCK"])
         let fileTrack = position(clean(info["track number"]))
@@ -75,15 +74,15 @@ nonisolated enum AudioFileMetadata {
             trackNumber: track.number ?? nativeTrack.number ?? fileTrack.number ?? 0,
             year: date.flatMap(releaseYear),
             duration: duration,
-            codec: codec(stream.mFormatID, extension: url.pathExtension),
+            codec: codec.storedName(fileExtension: url.pathExtension),
             bitDepth: flac?.bitsPerSample ?? bitDepth(of: stream),
             sampleRate: stream.mSampleRate,
             bitrate: bitrate,
             channels: Int(stream.mChannelsPerFrame),
             addedAt: addedAt,
             isTemporary: isTemporary,
-            trackTotal: positiveTag(values["TRACKTOTAL"] ?? values["TOTALTRACKS"]) ?? track.total ?? nativeTrack.total ?? fileTrack.total,
-            discTotal: positiveTag(values["DISCTOTAL"] ?? values["TOTALDISCS"]) ?? disc.total ?? nativeDisc.total
+            trackTotal: positiveTag(flac?["TRACKTOTAL"] ?? flac?["TOTALTRACKS"]) ?? track.total ?? nativeTrack.total ?? fileTrack.total,
+            discTotal: positiveTag(flac?["DISCTOTAL"] ?? flac?["TOTALDISCS"]) ?? disc.total ?? nativeDisc.total
         )
     }
 
@@ -91,8 +90,8 @@ nonisolated enum AudioFileMetadata {
     static func embeddedLyrics(at url: URL) async throws -> String? {
         guard !url.needsDownload else { return nil }
         if url.pathExtension.lowercased() == "flac" {
-            let tags = try FLACMetadata.load(url).comments
-            if let lyrics = clean(tags["LYRICS"] ?? tags["UNSYNCEDLYRICS"] ?? tags["UNSYNCHRONIZEDLYRICS"]) {
+            let tags = try FLACMetadata.load(url)
+            if let lyrics = tags["LYRICS"] ?? tags["UNSYNCEDLYRICS"] ?? tags["UNSYNCHRONIZEDLYRICS"] {
                 return lyrics
             }
         }
@@ -214,21 +213,6 @@ nonisolated enum AudioFileMetadata {
     private static func releaseYear(_ value: String) -> Int? {
         guard let year = Int(value.prefix(4)), (1...9_999).contains(year) else { return nil }
         return year
-    }
-
-    private static func codec(_ format: AudioFormatID, extension suffix: String) -> String {
-        switch format {
-        case kAudioFormatFLAC: "FLAC"
-        case kAudioFormatAppleLossless: "ALAC"
-        case kAudioFormatMPEGLayer3: "MP3"
-        case kAudioFormatMPEGLayer2: "MP2"
-        case kAudioFormatMPEG4AAC, kAudioFormatMPEG4AAC_HE, kAudioFormatMPEG4AAC_HE_V2: "AAC"
-        case kAudioFormatAC3: "AC-3"
-        case kAudioFormatEnhancedAC3: "E-AC-3"
-        case kAudioFormatOpus: "Opus"
-        case kAudioFormatLinearPCM: suffix.isEmpty ? "PCM" : suffix.uppercased()
-        default: suffix.isEmpty ? "Audio" : suffix.uppercased()
-        }
     }
 
     private static func bitDepth(of stream: AudioStreamBasicDescription) -> Int? {

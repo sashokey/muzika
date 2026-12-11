@@ -12,7 +12,7 @@ xcrun swiftc -O -parse-as-library -swift-version 6 -target arm64-apple-macosx27.
     -Xfrontend -disable-sandbox -module-cache-path "${MUZIKA_LYRICS_MODULE_CACHE:-$scratch/module-cache}" \
     "$root/Tests/Lyrics/InstrumentalTransitionCheck.swift" \
     "$app"/{LyricsParser,LyricsTTMLParser,LyricsLoader}.swift \
-    "$root"/muzika/Library/{AudioTrack,AudioFileMetadata,FLACMetadata,LibraryFileAccess,LibraryScanner}.swift \
+    "$root"/muzika/Library/{AudioTrack,AudioCodec,AudioFileMetadata,FLACMetadata,LibraryFileAccess,LibraryScanner}.swift \
     "$app"/{LyricsDocument,LyricsGeometry,LyricsCountdownLayer,LyricsRendering,TimedLyricsScrollView,LyricsPanel,UntimedLyricsScrollDriver}.swift \
     -o "$scratch/InstrumentalTransitionCheck"
 if [[ "${1:-}" == --build-only ]]; then

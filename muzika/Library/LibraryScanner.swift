@@ -193,7 +193,7 @@ nonisolated struct LibraryReadErrors: Sendable {
 }
 
 nonisolated enum LibraryScanner {
-    private static let metadataVersion = 2
+    private static let metadataVersion = 3
 
     static func scan(
         _ sources: [LibrarySource],
