@@ -11,7 +11,7 @@ struct TrackBrowserPage: View {
     let back: (() -> Void)?
     let relatedAlbums: [BrowseGroup]
     let presorted: BrowseSort?
-    let navigate: ((LibraryRoute) -> Void)?
+    let navigate: (LibraryRoute) -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(Preferences.self) private var preferences: Preferences?
@@ -31,7 +31,7 @@ struct TrackBrowserPage: View {
         back: (() -> Void)? = nil,
         relatedAlbums: [BrowseGroup] = [],
         presorted: BrowseSort? = nil,
-        navigate: ((LibraryRoute) -> Void)? = nil
+        navigate: @escaping (LibraryRoute) -> Void
     ) {
         self.title = title
         self.albumArtistCredit = albumArtistCredit
@@ -48,10 +48,10 @@ struct TrackBrowserPage: View {
 
     var body: some View {
         let onlyAlbums = !relatedAlbums.isEmpty && !showsSongs
-        let selectedTracks = onlyAlbums && navigate != nil ? [] : sortedMatchingTracks
+        let selectedTracks = onlyAlbums ? [] : sortedMatchingTracks
         ZStack {
-            if onlyAlbums, let navigate {
-                relatedAlbumResults(navigate: navigate).transition(.opacity)
+            if onlyAlbums {
+                relatedAlbumResults().transition(.opacity)
             } else {
                 trackResults(selectedTracks).transition(.opacity)
             }
@@ -106,7 +106,7 @@ struct TrackBrowserPage: View {
     }
 
     @ViewBuilder
-    private func relatedAlbumResults(navigate: @escaping (LibraryRoute) -> Void) -> some View {
+    private func relatedAlbumResults() -> some View {
         let terms = BrowseSearch.terms(query)
         let albums = relatedAlbums.filter { BrowseSearch.matches(terms, fields: [$0.title, $0.subtitle]) }
         if albums.isEmpty {

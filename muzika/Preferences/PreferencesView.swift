@@ -286,10 +286,6 @@ struct PreferencesView: View {
                         LabeledContent(PreferencesItem.bundleVersion.title, value: bundleVersion)
                             .id(PreferencesItem.bundleVersion)
                     }
-                    if let url = ApplicationMetadata.licenseURL {
-                        LicenseDisclosure(url: url)
-                            .id(PreferencesItem.license)
-                    }
                 }
             }
         }
@@ -545,30 +541,5 @@ private struct CachePreferences: View {
         .confirmationDialog("Clear cache?", isPresented: $confirmingClear, titleVisibility: .visible) {
             Button("Clear", role: .destructive) { library.clearArtworkCache() }
         }
-    }
-}
-
-private struct LicenseDisclosure: View {
-    let url: URL
-    @State private var showingLicense = false
-
-    var body: some View {
-        Button(PreferencesItem.license.title) { showingLicense = true }
-            .buttonStyle(GlassHoverButtonStyle.action())
-            .sheet(isPresented: $showingLicense) {
-                VStack(alignment: .trailing, spacing: 12) {
-                    ScrollView {
-                        Text((try? String(contentsOf: url, encoding: .utf8)) ?? "")
-                            .font(.system(.body, design: .monospaced))
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    Button("Done") { showingLicense = false }
-                        .keyboardShortcut(.defaultAction)
-                        .buttonStyle(GlassHoverButtonStyle.action(prominent: true))
-                }
-                .padding(20)
-                .frame(minWidth: 560, idealWidth: 650, minHeight: 400, idealHeight: 540)
-            }
     }
 }

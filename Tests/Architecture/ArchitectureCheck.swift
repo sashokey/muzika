@@ -54,7 +54,7 @@ enum ArchitectureCheck {
         check(!HistoryStore(file: settingsFile, defaults: defaults).continueListening,
               "Continue listening did not use the injected preferences")
         checkQualitySorting(check)
-        check(!PreferencesItem.matching("GPL-3.0").contains(.license),
+        check(PreferencesItem.matching("GPL-3.0").isEmpty,
               "Search returned a license row with no bundled license")
         if !failures.isEmpty {
             FileHandle.standardError.write(Data((failures.joined(separator: "\n") + "\n").utf8))

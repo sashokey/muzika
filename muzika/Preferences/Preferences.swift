@@ -73,7 +73,6 @@ enum PreferencesItem: String, CaseIterable, Identifiable {
     case coverCache = "Library cover cache"
     case clearCache = "Clear cache"
     case bundleVersion = "Bundle Version"
-    case license = "GNU General Public License Version 3"
 
     var id: Self { self }
 
@@ -114,7 +113,6 @@ enum PreferencesItem: String, CaseIterable, Identifiable {
         case .coverCache: String(localized: "Library cover cache")
         case .clearCache: String(localized: "Clear cache")
         case .bundleVersion: String(localized: "Bundle Version")
-        case .license: String(localized: "GNU General Public License Version 3")
         }
     }
 
@@ -134,7 +132,7 @@ enum PreferencesItem: String, CaseIterable, Identifiable {
             .keyboardShortcuts
         case .coverCache, .clearCache:
             .storage
-        case .bundleVersion, .license:
+        case .bundleVersion:
             .about
         }
     }
@@ -153,7 +151,6 @@ enum PreferencesItem: String, CaseIterable, Identifiable {
         case .addFolder: String(localized: "source manage remove folder")
         case .scanStatus: String(localized: "scan library progress pause resume cancel last scanned")
         case .unreadableFiles: String(localized: "skipped unavailable read errors")
-        case .license: String(localized: "GPL-3.0")
         default: ""
         }
     }
@@ -165,7 +162,7 @@ enum PreferencesItem: String, CaseIterable, Identifiable {
         var exactMatches: [Self] = []
         var titleMatches: [Self] = []
         var relatedMatches: [Self] = []
-        for item in allCases where item != .license || ApplicationMetadata.licenseURL != nil {
+        for item in allCases {
             let title = item.title
             let keywords = "\(title) \(item.page.title) \(item.searchTerms) \(item.rawValue) \(item.page.rawValue)"
             if title.compare(normalized, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame {
