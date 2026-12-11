@@ -143,6 +143,8 @@ nonisolated struct LibraryReadErrors: Sendable {
 }
 
 nonisolated enum LibraryScanner {
+    private static let metadataVersion = 2
+
     static func scan(
         _ sources: [LibrarySource],
         reusing previous: [String: IndexedAudioFile],
@@ -392,7 +394,7 @@ nonisolated enum LibraryScanner {
         isTemporary: Bool,
         force: Bool = false
     ) async throws -> IndexedAudioFile {
-        if !force, let previous, previous.metadataVersion == 1,
+        if !force, let previous, previous.metadataVersion == metadataVersion,
            let stamp = candidate.stamp, stamp == previous.stamp {
             return previous
         }
@@ -401,6 +403,6 @@ nonisolated enum LibraryScanner {
             addedAt: previous?.track.addedAt ?? addedAt,
             isTemporary: isTemporary
         )
-        return IndexedAudioFile(track: track, stamp: candidate.stamp, metadataVersion: 1)
+        return IndexedAudioFile(track: track, stamp: candidate.stamp, metadataVersion: metadataVersion)
     }
 }

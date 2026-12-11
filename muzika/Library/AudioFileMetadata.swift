@@ -54,7 +54,7 @@ nonisolated enum AudioFileMetadata {
         let title = await value(["TITLE"], metadata: ["common/title", "id3/TIT2", "itsk/©nam"], info: "title")
         let artist = await value(["ARTIST"], metadata: ["common/artist", "id3/TPE1", "itsk/©ART"], info: "artist") ?? ""
         let album = await value(["ALBUM"], metadata: ["common/albumName", "id3/TALB", "itsk/©alb"], info: "album") ?? ""
-        let albumArtist = await value(["ALBUMARTIST", "ALBUM ARTIST"], metadata: ["itsk/aART", "id3/TPE2"]) ?? artist
+        let albumArtist = await value(["ALBUMARTIST", "ALBUM ARTIST"], metadata: ["itsk/aART", "id3/TPE2"]) ?? ""
         let genre = await value(["GENRE"], metadata: ["id3/TCON", "itsk/©gen"], info: "genre") ?? ""
         let date = await value(["DATE", "YEAR", "ORIGINALDATE"], metadata: ["itsk/©day", "id3/TDRC", "id3/TYER", "common/creationDate"], info: "year")
             ?? clean(info["recorded date"])

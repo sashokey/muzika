@@ -21,6 +21,7 @@ enum ArchitectureCheck {
         try checkHomeRepeatDurationTie()
         checkArtistsArrangement()
         try await checkReviewRegressions()
+        try await checkArtistMetadata()
         print("Architecture checks passed")
     }
 
@@ -75,6 +76,22 @@ enum ArchitectureCheck {
         let edited = PlaybackController(library: library, defaults: defaults, mode: .offline)
         edited.restore()
         check(edited.queue == Array(order.prefix(2)), "Explicit removal was lost")
+    }
+
+    private static func checkArtistMetadata() async throws {
+        let root = URL(filePath: CommandLine.arguments[1], directoryHint: .isDirectory)
+        let url = root.appending(path: "artist-only.flac")
+        let fixture =
+            "ZkxhQwAAACIEAAQAAAAOAAAQCsRC8AAABAAAAAAAAAAAAAAAAAAAAAAAhAAAagAAAAAGAAAACwAAAEFSVElTVD1Tb2xv" +
+            "EAAAAEFMQlVNPUNvbGxlY3Rpb24PAAAAVFJBQ0tOVU1CRVI9MS8xDgAAAERJU0NOVU1CRVI9MS8xCQAAAEdFTlJFPVBv" +
+            "cAkAAABEQVRFPTIwMjT/+KkYAAcAAAAAAAB2Rg=="
+        guard let data = Data(base64Encoded: fixture) else { throw CocoaError(.fileReadCorruptFile) }
+        try data.write(to: url, options: .withoutOverwriting)
+        let track = try await AudioFileMetadata.read(url, addedAt: .now, isTemporary: false)
+        require(track.artist == "Solo" && track.albumArtist.isEmpty, "A missing album artist must remain missing")
+        require(track.albumKey.artist == AudioTrack.artistKey("Solo"), "Grouping still uses the track artist")
+        require(OfflineTrackFilters.Metadata.albumArtist.matches(track)
+                && !OfflineTrackFilters.Metadata.complete.matches(track), "Missing Album Artist filter")
     }
 
     @MainActor
