@@ -61,7 +61,9 @@ struct ListeningBrowser: View {
             switch route {
             case .home: home.padding(.trailing, 26)
             case .history: timeline
-            case .statistics: statistics(since: period.start)
+            case .statistics:
+                let start = period.start
+                statistics(since: start, ranked: history.rankings(in: library.sessionTracks, since: start))
             case .rewind: rewind
             default: EmptyView()
             }
@@ -244,9 +246,8 @@ struct ListeningBrowser: View {
     }
 
     @ViewBuilder
-    private func statistics(since date: Date?) -> some View {
+    private func statistics(since date: Date?, ranked: [TrackListening]) -> some View {
         let summary = history.summarize(since: date)
-        let ranked = history.rankings(in: library.sessionTracks, since: date)
         if summary.count == 0 {
             BrowseEmpty(title: "No Listening Data", symbol: "chart.bar").padding(.top, 22)
         } else {
@@ -289,16 +290,16 @@ struct ListeningBrowser: View {
 
     private var rewind: some View {
         let start = Calendar.current.dateInterval(of: .year, for: .now)?.start
-        let tracks = history.rankings(in: library.sessionTracks, since: start).map(\.track)
+        let ranked = history.rankings(in: library.sessionTracks, since: start)
         return VStack(alignment: .leading, spacing: 16) {
             HStack {
                 Text("Your Year in Music").font(.title2.bold()).accessibilityAddTraits(.isHeader)
                 Spacer()
-                if !tracks.isEmpty {
-                    BrowsePlaybackButtons(tracks: tracks, playback: playback)
+                if !ranked.isEmpty {
+                    BrowsePlaybackButtons(tracks: ranked.map(\.track), playback: playback)
                 }
             }
-            statistics(since: start)
+            statistics(since: start, ranked: ranked)
         }
     }
 
