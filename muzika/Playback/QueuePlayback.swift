@@ -11,7 +11,7 @@ final class QueuePlayback: PlaybackTransport {
     private lazy var analyzer = FrequencySpectrum(mailbox: mailbox)
     private lazy var audioInfoAnalyzer = AudioInfoSpectrum()
     private var audioInfoHistory: QueueAudioInfoHistory?
-    private var source: PlaybackSource?
+    private(set) var source: PlaybackSource?
     private var item: AVPlayerItem?
     private var endObserver: (any NSObjectProtocol)?
     private var seekTask: Task<Void, Never>?

@@ -187,6 +187,8 @@ final class PCMPlayback: PlaybackTransport {
         return min(scheduledFrame, outputStartFrame + frame)
     }
 
+    var source: PlaybackSource? { segments.first?.source }
+
     var isRendering: Bool {
         (spatialOutput?.isPlaying ?? player?.isPlaying ?? false) && hasPendingAudio
     }
@@ -298,7 +300,7 @@ final class PCMPlayback: PlaybackTransport {
         guard let current = segments.first else { return }
         if !failed.isEmpty { failed.formIntersection([current.source.id]) }
         streamEnded = false
-        if segments.count > 1, segments[1].source.id != successor?(current.source.id, failed)?.id {
+        if segments.count > 1, segments[1].source != successor?(current.source.id, failed) {
             begin(current.source, position: livePosition ?? current.initialPosition, play: requestedPlayback)
             return
         }

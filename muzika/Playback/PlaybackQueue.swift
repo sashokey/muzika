@@ -121,7 +121,7 @@ nonisolated struct PlaybackQueue {
     }
 
     func successor<Source>(
-        after id: UUID, repeatMode: RepeatMode, excluding failures: Set<UUID>, resolve: (QueueEntry) -> Source?
+        after id: UUID, repeatMode: RepeatMode, excluding failures: Set<UUID> = [], resolve: (QueueEntry) -> Source?
     ) -> Source? {
         guard let index = index(of: id) else { return nil }
         if repeatMode == .one, !failures.contains(id) {

@@ -16,6 +16,7 @@ enum ArchitectureCheck {
         try checkRecentTrackAvailability()
         try checkAppState()
         try checkPlaybackCheckpoint()
+        try await PlaybackChecks.run(URL(filePath: CommandLine.arguments[1], directoryHint: .isDirectory))
         try checkHomeListeningUpdates()
         try await checkHomeRepeatEarlyWake()
         try checkHomeRepeatDurationTie()

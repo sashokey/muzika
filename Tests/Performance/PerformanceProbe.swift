@@ -527,7 +527,7 @@ enum PerformanceProbe {
         }
 
         let playback = try PCMPlayback(mode: .offline)
-        let source = PCMPlayback.Source(id: UUID(), url: url, lease: nil)
+        let source = PCMPlayback.Source(id: UUID(), url: url, stamp: nil, lease: nil)
         playback.begin(source, position: 0, play: true)
         playback.setAudioInfoSpectrumEnabled(true)
         for _ in 0..<200 {
@@ -577,7 +577,7 @@ enum PerformanceProbe {
         }
 
         let playback = try PCMPlayback(mode: .offline)
-        let source = PCMPlayback.Source(id: UUID(), url: url, lease: nil)
+        let source = PCMPlayback.Source(id: UUID(), url: url, stamp: nil, lease: nil)
         playback.begin(source, position: 0, play: true)
         for _ in 0..<200 {
             playback.poll()

@@ -20,115 +20,73 @@ final class PlaybackController {
     @ObservationIgnored var onListen: ((AudioTrack, Double) -> Void)?
     @ObservationIgnored var onNowPlayingChange: (() -> Void)?
 
-    private var outputVolume = 1.0
-    private var shuffleEnabled = false
-    private var currentRepeatMode = RepeatMode.off
-    private var lockEnabled = false
-    private var deduplicationEnabled = false
-    private var gaplessEnabled = true
-    private var spatialEnabled = false
-
     @ObservationIgnored private let library: LibraryStore
-    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private let settings: PlaybackSettings
     @ObservationIgnored private let router: PlaybackRouter
     @ObservationIgnored private var transportTransition: (entry: QueueEntry, failures: Set<UUID>)?
     @ObservationIgnored private var inheritedTransportFailures: Set<UUID> = []
     @ObservationIgnored private var ticker: Task<Void, Never>?
-    @ObservationIgnored private var playingOccurrenceStarted = false
-    @ObservationIgnored private var endedOccurrence = false
-    @ObservationIgnored private var pendingListen = 0.0
+    @ObservationIgnored private var occurrence = PlaybackOccurrence()
     @ObservationIgnored private var lastAutosave = ContinuousClock.now
     @ObservationIgnored private let sessions: PlaybackSessionStore
     @ObservationIgnored private var spectrumClients: Set<UUID> = []
     @ObservationIgnored private var audioInfoSpectrumClients: Set<UUID> = []
-    @ObservationIgnored private var didDismiss = false
     @ObservationIgnored private var reportedRendering = false
-
-    private static let settingsKey = "muzika.playback.settings.v1"
-    private struct Settings: Codable {
-        let volume: Double
-        let shuffle: Bool
-        let repeatMode: RepeatMode
-        let locked: Bool
-        let preventDuplicates: Bool
-        let gapless: Bool?
-        let spatialAudio: Bool?
-    }
 
     init(library: LibraryStore, defaults: UserDefaults = .standard, mode: PlaybackMode = .realtime) {
         self.library = library
-        self.defaults = defaults
+        settings = PlaybackSettings(defaults: defaults)
         sessions = PlaybackSessionStore(defaults: defaults)
         router = PlaybackRouter(mode: mode)
-        if let data = defaults.data(forKey: Self.settingsKey),
-           let settings = try? JSONDecoder().decode(Settings.self, from: data) {
-            outputVolume = min(1, max(0, settings.volume))
-            shuffleEnabled = settings.shuffle
-            currentRepeatMode = settings.repeatMode
-            lockEnabled = settings.locked
-            deduplicationEnabled = settings.preventDuplicates
-            gaplessEnabled = settings.gapless ?? true
-            spatialEnabled = settings.spatialAudio ?? false
-        }
     }
 
     var volume: Double {
-        get { outputVolume }
+        get { settings.volume }
         set {
             guard newValue.isFinite else { return }
-            outputVolume = min(1, max(0, newValue))
-            transport?.volume = outputVolume
-            saveSettings()
+            settings.volume = min(1, max(0, newValue))
+            transport?.volume = settings.volume
             notifyNowPlaying()
         }
     }
 
     var shuffle: Bool {
-        get { shuffleEnabled }
+        get { settings.shuffle }
         set {
-            guard shuffleEnabled != newValue else { return }
-            shuffleEnabled = newValue
+            guard settings.shuffle != newValue else { return }
+            settings.shuffle = newValue
             queueState.reorderUpcoming(after: currentEntryID, shuffled: newValue)
-            saveSettings()
             queueChanged()
         }
     }
 
     var repeatMode: RepeatMode {
-        get { currentRepeatMode }
+        get { settings.repeatMode }
         set {
-            guard currentRepeatMode != newValue else { return }
-            currentRepeatMode = newValue
-            saveSettings()
+            guard settings.repeatMode != newValue else { return }
+            settings.repeatMode = newValue
             queueChanged()
         }
     }
 
     var queueLocked: Bool {
-        get { lockEnabled }
-        set {
-            lockEnabled = newValue
-            saveSettings()
-        }
+        get { settings.queueLocked }
+        set { settings.queueLocked = newValue }
     }
 
     var preventDuplicates: Bool {
-        get { deduplicationEnabled }
-        set {
-            deduplicationEnabled = newValue
-            saveSettings()
-        }
+        get { settings.preventDuplicates }
+        set { settings.preventDuplicates = newValue }
     }
 
     var gapless: Bool {
-        get { gaplessEnabled }
+        get { settings.gapless }
         set {
-            guard gaplessEnabled != newValue else { return }
-            gaplessEnabled = newValue
-            saveSettings()
+            guard settings.gapless != newValue else { return }
+            settings.gapless = newValue
             router.setGapless(newValue)
             guard let current, transport != nil else { return }
-            if !router.accepts(current, gapless: gaplessEnabled) {
+            if !router.accepts(current, gapless: newValue) {
                 reloadTransport()
             } else {
                 notifyNowPlaying()
@@ -137,11 +95,10 @@ final class PlaybackController {
     }
 
     var spatialAudio: Bool {
-        get { spatialEnabled }
+        get { settings.spatialAudio }
         set {
-            guard spatialEnabled != newValue else { return }
-            spatialEnabled = newValue
-            saveSettings()
+            guard settings.spatialAudio != newValue else { return }
+            settings.spatialAudio = newValue
             reloadTransport()
         }
     }
@@ -162,48 +119,41 @@ final class PlaybackController {
 
     func play(_ track: AudioTrack, in tracks: [AudioTrack]) {
         let supplied = tracks.contains { $0.id == track.id } ? tracks : [track] + tracks
-        replaceQueue(supplied, startingAt: track.id, shuffle: shuffleEnabled)
+        replaceQueue(supplied, startingAt: track.id, shuffle: shuffle)
     }
 
     func play(_ tracks: [AudioTrack], shuffled: Bool) {
         guard !tracks.isEmpty else { return }
-        shuffleEnabled = shuffled
-        saveSettings()
+        settings.shuffle = shuffled
         replaceQueue(tracks, startingAt: shuffled ? nil : tracks.first?.id, shuffle: shuffled)
     }
 
     func togglePlayback() {
         if playing {
             pause()
-        } else {
-            if current == nil, didDismiss { restore() }
-            guard let index = currentIndex else { return }
-            if endedOccurrence {
-                load(queue[index], at: 0, start: true)
-            } else if transport?.livePosition == nil {
-                let duration = current?.duration ?? 0
-                let atEnd = duration.isFinite && duration > 0 && position >= duration
-                load(queue[index], at: atEnd ? 0 : position, start: true, newOccurrence: atEnd)
-            } else {
-                playbackError = nil
-                playing = true
-                updateSpectrumRequests()
-                transport?.play()
-                startTicker()
-                notifyNowPlaying()
-            }
+            return
         }
+        guard let index = currentIndex else { return }
+        guard let transport, transport.livePosition != nil, !occurrence.hasEnded else {
+            let duration = current?.duration ?? 0
+            let atEnd = occurrence.hasEnded || (duration.isFinite && duration > 0 && position >= duration)
+            load(queue[index], at: atEnd ? 0 : position, start: true, occurrence: atEnd ? .new : .resume)
+            return
+        }
+        playbackError = nil
+        playing = true
+        updateSpectrumRequests()
+        transport.play()
+        startTicker()
+        notifyNowPlaying()
     }
 
     func next() {
         transport?.poll()
-        guard let index = currentIndex else { return }
-        let next = index + 1
-        if next < queue.count {
-            load(queue[next], at: 0, start: true)
-        } else if repeatMode == .all, let first = queue.first {
-            load(first, at: 0, start: true)
-        }
+        let mode: RepeatMode = repeatMode == .all ? .all : .off
+        guard let currentEntryID,
+              let next = queueState.successor(after: currentEntryID, repeatMode: mode, resolve: resolve) else { return }
+        load(next.entry, at: 0, start: true, preparedSource: next.source)
     }
 
     func previous() {
@@ -223,24 +173,18 @@ final class PlaybackController {
         transport?.poll()
         guard let index = currentIndex else { return }
         let target = boundedPosition(newPosition)
-        load(queue[index], at: target, start: playing, newOccurrence: false)
+        load(queue[index], at: target, start: playing, occurrence: .resume)
     }
 
     func dismiss() {
         pause()
         saveSession()
-        transport?.reset()
-        current = nil
-        currentEntryID = nil
-        updatePosition(0)
         queueState = PlaybackQueue()
-        didDismiss = true
-        playbackError = nil
-        notifyNowPlaying()
+        clearSelection()
     }
 
     func addToQueue(_ tracks: [AudioTrack], next: Bool) {
-        let additions = queueState.makeAdditions(tracks, preventDuplicates: deduplicationEnabled)
+        let additions = queueState.makeAdditions(tracks, preventDuplicates: preventDuplicates)
         guard !additions.isEmpty else { return }
         if next {
             queueState.insert(additions, nextTo: currentEntryID)
@@ -260,7 +204,7 @@ final class PlaybackController {
     }
 
     func remove(_ entry: QueueEntry) {
-        guard !lockEnabled, let index = queue.firstIndex(where: { $0.id == entry.id }) else { return }
+        guard !queueLocked, let index = queue.firstIndex(where: { $0.id == entry.id }) else { return }
         let removesCurrent = entry.id == currentEntryID
         if removesCurrent {
             transport?.pause()
@@ -278,7 +222,7 @@ final class PlaybackController {
     }
 
     func move(from indexes: IndexSet, to destination: Int) {
-        guard !lockEnabled, !indexes.isEmpty, destination >= 0, destination <= queue.count,
+        guard !queueLocked, !indexes.isEmpty, destination >= 0, destination <= queue.count,
               indexes.allSatisfy({ queue.indices.contains($0) }) else { return }
         queueState.move(from: indexes, to: destination)
         queueChanged()
@@ -287,7 +231,7 @@ final class PlaybackController {
     func restore() {
         guard queue.isEmpty, let restored = sessions.restore(using: library) else { return }
         queueState = restored.queue
-        load(restored.entry, at: restored.position, start: false, ended: restored.ended)
+        load(restored.entry, at: restored.position, start: false, occurrence: restored.ended ? .ended : .new)
     }
 
     func reconcileLibrary() {
@@ -304,7 +248,9 @@ final class PlaybackController {
             pause()
             transport?.reset()
         }
-        guard available != oldQueue else {
+        let queueUpdated = available != oldQueue
+        let reopenCurrent = currentSourceChanged
+        guard queueUpdated || reopenCurrent else {
             transport?.refreshSuccessor()
             return
         }
@@ -314,11 +260,15 @@ final class PlaybackController {
         if pausedForRemoval { transport?.pause() }
         let index = currentIndex ?? 0
         let resumed = playing
-        queueState.retain(available, byID: byID)
+        if queueUpdated { queueState.retain(available, byID: byID) }
 
         if let id = currentEntryID, let retained = byID[id] {
             current = retained.track
             updatePosition(livePosition)
+            if reopenCurrent {
+                reloadTransport()
+                return
+            }
             if pausedForRemoval, resumed { transport?.play() }
             queueChanged()
             return
@@ -331,6 +281,12 @@ final class PlaybackController {
             flushHistory()
             clear()
         }
+    }
+
+    private var currentSourceChanged: Bool {
+        guard let source = transport?.source, let current, let track = library.track(id: current.id) else { return false }
+        return !source.matches(url: track.url, stamp: library.fileStamp(for: track.id))
+            || !router.accepts(track, gapless: gapless)
     }
 
     func setSpectrumEnabled(_ enabled: Bool, from client: UUID) {
@@ -367,7 +323,7 @@ final class PlaybackController {
     }
 
     private func replaceQueue(_ tracks: [AudioTrack], startingAt startID: String?, shuffle: Bool) {
-        let entries = PlaybackQueue.makeEntries(tracks, preventDuplicates: deduplicationEnabled)
+        let entries = PlaybackQueue.makeEntries(tracks, preventDuplicates: preventDuplicates)
         guard !entries.isEmpty else { return }
         transport?.pause()
         flushHistory()
@@ -407,63 +363,68 @@ final class PlaybackController {
         let time = livePosition
         let resume = playing
         router.discardTransport()
-        guard let index = currentIndex, !endedOccurrence else { return }
-        load(queue[index], at: time, start: resume, newOccurrence: false)
+        guard let index = currentIndex, !occurrence.hasEnded else { return }
+        load(queue[index], at: time, start: resume, occurrence: .resume)
     }
 
     private func clear() {
+        sessions.clear()
+        clearSelection()
+    }
+
+    private func clearSelection() {
         transport?.reset()
         current = nil
         currentEntryID = nil
         updatePosition(0)
         playing = false
         playbackError = nil
-        didDismiss = false
-        sessions.clear()
         notifyNowPlaying()
     }
 
     private func load(
         _ entry: QueueEntry, at seconds: Double, start: Bool,
-        newOccurrence: Bool = true, ended: Bool = false, carryingFailures: Set<UUID> = []
+        occurrence intent: PlaybackOccurrence.Load = .new, carryingFailures: Set<UUID> = [],
+        preparedSource: PlaybackSource? = nil
     ) {
         transport?.pause()
         flushHistory()
         transport?.reset()
         transportTransition = nil
         inheritedTransportFailures = carryingFailures
-        current = library.track(id: entry.track.id) ?? entry.track
-        currentEntryID = entry.id
-        updatePosition(boundedPosition(seconds))
-        seekRevision &+= 1
         playing = false
-        playbackError = nil
-        didDismiss = false
-        endedOccurrence = ended
-        if newOccurrence { playingOccurrenceStarted = false }
-
-        if start {
-            do {
-                let engine = try router.prepare(
-                    for: current ?? entry.track, gapless: gaplessEnabled, spatial: spatialEnabled, configure: configure
-                )
-                guard let source = resolve(entry) else {
-                    throw CocoaError(.fileReadNoPermission)
-                }
-                playing = true
-                engine.begin(source, position: position, play: true)
-                updateSpectrumRequests()
-                startTicker()
-            } catch {
-                report(error, id: entry.id)
-            }
-        }
+        updateSelection(entry, at: seconds, occurrence: intent)
+        if start { beginPlayback(entry, source: preparedSource ?? resolve(entry)?.source) }
         saveSession()
         notifyNowPlaying()
     }
 
+    private func updateSelection(_ entry: QueueEntry, at seconds: Double, occurrence intent: PlaybackOccurrence.Load) {
+        current = library.track(id: entry.track.id) ?? entry.track
+        currentEntryID = entry.id
+        updatePosition(boundedPosition(seconds))
+        seekRevision &+= 1
+        playbackError = nil
+        occurrence.prepare(intent)
+    }
+
+    private func beginPlayback(_ entry: QueueEntry, source: PlaybackSource?) {
+        do {
+            guard let source else { throw CocoaError(.fileReadNoPermission) }
+            let engine = try router.prepare(
+                for: current ?? entry.track, gapless: gapless, spatial: spatialAudio, configure: configure
+            )
+            playing = true
+            engine.begin(source, position: position, play: true)
+            updateSpectrumRequests()
+            startTicker()
+        } catch {
+            report(error, id: entry.id)
+        }
+    }
+
     private func configure(_ engine: any PlaybackTransport) {
-        engine.volume = outputVolume
+        engine.volume = volume
         engine.successor = { [weak self] id, failures in
             self?.successor(after: id, excluding: failures)
         }
@@ -473,55 +434,46 @@ final class PlaybackController {
         engine.onError = { [weak self] id, error in self?.report(error, id: id) }
     }
 
-    private func resolve(_ entry: QueueEntry) -> PlaybackSource? {
+    private func resolve(_ entry: QueueEntry) -> (entry: QueueEntry, source: PlaybackSource)? {
         let track = library.track(id: entry.track.id) ?? entry.track
         guard let lease = library.access(track) else { return nil }
-        return PlaybackSource(id: entry.id, url: track.url, lease: lease)
+        let source = PlaybackSource(id: entry.id, url: track.url, stamp: library.fileStamp(for: track.id), lease: lease)
+        return (QueueEntry(id: entry.id, track: track), source)
     }
 
     private func successor(after id: UUID, excluding failures: Set<UUID>) -> PlaybackSource? {
         let excluded = failures.union(inheritedTransportFailures)
         transportTransition = nil
-        let source: PlaybackSource? = queueState.successor(after: id, repeatMode: repeatMode, excluding: excluded) { entry in
-            guard let source = resolve(entry) else { return nil }
-            let track = library.track(id: entry.track.id) ?? entry.track
-            if !router.accepts(track, gapless: gaplessEnabled) {
-                transportTransition = (entry, excluded)
-            }
-            return source
+        guard let next = queueState.successor(
+            after: id, repeatMode: repeatMode, excluding: excluded, resolve: resolve
+        ) else { return nil }
+        guard router.accepts(next.entry.track, gapless: gapless) else {
+            transportTransition = (next.entry, excluded)
+            return nil
         }
-        return transportTransition == nil ? source : nil
+        return next.source
     }
 
     private func transition(to id: UUID) {
         guard let entry = queue.first(where: { $0.id == id }) else { return }
         flushHistory()
-        current = library.track(id: entry.track.id) ?? entry.track
-        currentEntryID = id
-        updatePosition(livePosition)
-        seekRevision &+= 1
-        playbackError = nil
-        playingOccurrenceStarted = false
-        endedOccurrence = false
+        updateSelection(entry, at: transport?.livePosition ?? position, occurrence: .new)
         saveSession()
         notifyNowPlaying()
     }
 
     private func advance(entryID: UUID, seconds: Double) {
-        guard currentEntryID == entryID, let current, seconds > 0 else { return }
-        if !playingOccurrenceStarted {
+        guard currentEntryID == entryID, let current, seconds.isFinite, seconds > 0 else { return }
+        let progress = occurrence.advance(by: seconds)
+        if progress.started {
             inheritedTransportFailures.removeAll()
-            playingOccurrenceStarted = true
             onTrackStarted?(current)
         }
-        pendingListen += seconds
-        if pendingListen >= 1 { flushHistory() }
+        if let listened = progress.listened { onListen?(current, listened) }
     }
 
     private func flushHistory() {
-        guard pendingListen > 0, let current else { return }
-        let seconds = pendingListen
-        pendingListen = 0
+        guard let current, let seconds = occurrence.flush() else { return }
         onListen?(current, seconds)
     }
 
@@ -536,7 +488,7 @@ final class PlaybackController {
         updatePosition(boundedPosition(transport?.livePosition ?? current?.duration ?? position))
         playing = false
         updateSpectrumRequests()
-        endedOccurrence = true
+        occurrence.prepare(.ended)
         saveSession()
         notifyNowPlaying()
     }
@@ -589,19 +541,6 @@ final class PlaybackController {
     }
 
     private func saveSession() {
-        sessions.save(queueState, currentEntryID: currentEntryID, ended: endedOccurrence) { livePosition }
-    }
-
-    private func saveSettings() {
-        let settings = Settings(
-            volume: outputVolume,
-            shuffle: shuffleEnabled,
-            repeatMode: currentRepeatMode,
-            locked: lockEnabled,
-            preventDuplicates: deduplicationEnabled,
-            gapless: gaplessEnabled,
-            spatialAudio: spatialEnabled
-        )
-        defaults.set(try? JSONEncoder().encode(settings), forKey: Self.settingsKey)
+        sessions.save(queueState, currentEntryID: currentEntryID, ended: occurrence.hasEnded) { livePosition }
     }
 }
