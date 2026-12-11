@@ -33,7 +33,7 @@ final class LibraryStore {
     @ObservationIgnored private var artworkCache = ArtworkCache()
     @ObservationIgnored let artworkThumbnails = ArtworkThumbnailCache()
     @ObservationIgnored private var artworkGeneration = 0
-    @ObservationIgnored private var unsupportedVersion: Int?
+    @ObservationIgnored private var canWriteIndex = false
 
     var hasIndexedTracks: Bool { !files.isEmpty }
 
@@ -60,6 +60,7 @@ final class LibraryStore {
     }
 
     func addSource(_ url: URL) async {
+        guard canWriteIndex else { return }
         guard url.isFileURL, let lease = SecurityScopeLease(url: url),
               (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else {
             scanError = String(localized: "Select a readable local folder.")
@@ -124,6 +125,7 @@ final class LibraryStore {
     }
 
     private func runScan(mode: LibraryScanMode) async {
+        guard canWriteIndex else { return }
         stopScan()
         scanError = nil
         guard !sources.isEmpty else { return }
@@ -195,6 +197,7 @@ final class LibraryStore {
     }
 
     func clearIndex() {
+        guard canWriteIndex else { return }
         cancelScan()
         for index in sources.indices {
             sources[index].report(sources[index].status, count: 0)
@@ -360,11 +363,11 @@ final class LibraryStore {
         do {
             switch try LibraryIndexFile.read(from: storageURL) {
             case .missing:
-                return
+                canWriteIndex = true
             case .unsupported(let version):
-                unsupportedVersion = version
                 scanError = String(localized: "Unsupported library index version \(version).")
             case .snapshot(let snapshot, let requiresMigration):
+                canWriteIndex = true
                 sources = snapshot.sources
                 lastCompletedScan = snapshot.lastCompletedScan
                 scanIssues = snapshot.issues ?? []
@@ -386,18 +389,18 @@ final class LibraryStore {
     }
 
     private func persist(_ snapshot: LibraryIndexFile.Snapshot) -> Bool {
-        if let unsupportedVersion {
-            scanError = String(localized: "Unsupported library index version \(unsupportedVersion).")
-            return false
-        }
+        guard canWriteIndex else { return false }
         do {
             try LibraryIndexFile.write(snapshot, to: storageURL)
             return true
         } catch {
-            let persistenceError = String(localized: "Could not save the library index. \(error.localizedDescription)")
-            scanError = [scanError, persistenceError].compactMap { $0 }.joined(separator: "\n")
+            appendScanError(String(localized: "Could not save the library index. \(error.localizedDescription)"))
             return false
         }
+    }
+
+    private func appendScanError(_ message: String) {
+        scanError = [scanError, message].compactMap { $0 }.joined(separator: "\n")
     }
 
     private func startWatchingSources() {

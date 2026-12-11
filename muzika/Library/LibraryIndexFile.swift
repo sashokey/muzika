@@ -20,8 +20,12 @@ nonisolated enum LibraryIndexFile {
     }
 
     static func read(from url: URL) throws -> ReadResult {
-        guard FileManager.default.fileExists(atPath: url.path) else { return .missing }
-        let data = try Data(contentsOf: url)
+        let data: Data
+        do {
+            data = try Data(contentsOf: url)
+        } catch CocoaError.fileReadNoSuchFile {
+            return .missing
+        }
         let decoder = JSONDecoder()
         let version = try decoder.decode(Header.self, from: data).version ?? 0
         guard (0...1).contains(version) else { return .unsupported(version) }

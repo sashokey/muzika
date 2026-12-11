@@ -20,6 +20,7 @@ enum ArchitectureCheck {
         try await checkHomeRepeatEarlyWake()
         try checkHomeRepeatDurationTie()
         checkArtistsArrangement()
+        try await LibraryChecks.run(URL(filePath: CommandLine.arguments[1], directoryHint: .isDirectory))
         try await checkReviewRegressions()
         try await checkArtistMetadata()
         do {
