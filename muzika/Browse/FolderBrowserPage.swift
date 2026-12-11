@@ -12,6 +12,7 @@ struct FolderBrowserPage: View {
     let back: () -> Void
     let addFolder: () -> Void
 
+    @Environment(Preferences.self) private var preferences: Preferences?
     @State private var query = ""
     @State private var sortByName = true
     @State private var trackSort = TrackSortOrder(key: .title)
@@ -24,6 +25,7 @@ struct FolderBrowserPage: View {
     }
 
     var body: some View {
+        let trackSort = trackSort.displaying(preferences?.audioQuality ?? .fileFormat)
         let folder = selectedFolder
         let terms = BrowseSearch.terms(query)
         let data = cache.data(for: DataKey(revision: library.revision, folder: folder, sources: library.sources)) {

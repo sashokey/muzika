@@ -18,8 +18,8 @@ struct BrowseTrackTable: View {
     @State private var ownSorting: TrackSortOrder?
 
     var body: some View {
-        let rows = sorting == nil ? ownSorting?.sorted(tracks) ?? tracks : tracks
         let qualityDisplay = preferences?.audioQuality ?? .fileFormat
+        let rows = sorting == nil ? ownSorting?.displaying(qualityDisplay).sorted(tracks) ?? tracks : tracks
         Table(rows, selection: $selection, sortOrder: headerSorting) {
             TableColumn(BrowseSort.title.displayTitle, sortUsing: TrackSortOrder(key: .title)) { track in
                 HStack(spacing: ArtworkPlaybackLayout.songArtworkGap) {
@@ -39,7 +39,7 @@ struct BrowseTrackTable: View {
             }
             .width(min: 67, ideal: 112)
 
-            TableColumn(qualityDisplay.title, sortUsing: TrackSortOrder(key: .quality)) { track in
+            TableColumn(qualityDisplay.title, sortUsing: TrackSortOrder(key: .quality, quality: qualityDisplay)) { track in
                 Text(qualityDisplay.value(for: track)).lineLimit(1)
             }
             .width(min: 76, ideal: 90)
@@ -99,7 +99,7 @@ struct BrowseTrackTable: View {
 
     private var headerSorting: Binding<[TrackSortOrder]> {
         Binding {
-            (sorting?.wrappedValue ?? ownSorting).map { [$0] } ?? []
+            (sorting?.wrappedValue ?? ownSorting).map { [$0.displaying(preferences?.audioQuality ?? .fileFormat)] } ?? []
         } set: { descriptors in
             guard let first = descriptors.first else { return }
             if let sorting { sorting.wrappedValue = first }
@@ -131,6 +131,11 @@ struct BrowseTrackTable: View {
 nonisolated struct TrackSortOrder: SortComparator {
     var key: BrowseSort
     var order: SortOrder = .forward
+    var quality: QualityDisplay = .fileFormat
+
+    func displaying(_ display: QualityDisplay) -> Self {
+        Self(key: key, order: order, quality: key == .quality ? display : .fileFormat)
+    }
 
     var descending: Bool {
         get { order == .reverse }
@@ -138,10 +143,10 @@ nonisolated struct TrackSortOrder: SortComparator {
     }
 
     func compare(_ lhs: AudioTrack, _ rhs: AudioTrack) -> ComparisonResult {
-        descending ? key.compare(rhs, lhs) : key.compare(lhs, rhs)
+        descending ? key.compare(rhs, lhs, quality: quality) : key.compare(lhs, rhs, quality: quality)
     }
 
     func sorted(_ tracks: [AudioTrack]) -> [AudioTrack] {
-        key.sorted(tracks, descending: descending)
+        key.sorted(tracks, descending: descending, quality: quality)
     }
 }

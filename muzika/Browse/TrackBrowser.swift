@@ -14,6 +14,7 @@ struct TrackBrowserPage: View {
     let navigate: ((LibraryRoute) -> Void)?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(Preferences.self) private var preferences: Preferences?
     @State private var query = ""
     @State private var sort: TrackSortOrder
     @State private var filters = OfflineTrackFilters()
@@ -67,7 +68,7 @@ struct TrackBrowserPage: View {
         let matches = terms.isEmpty && filters == .init() ? tracks : tracks.filter {
             $0.matches(tokens: terms) && filters.matches($0)
         }
-        return !sort.descending && sort.key == presorted ? matches : sort.sorted(matches)
+        return !sort.descending && sort.key == presorted ? matches : sort.displaying(preferences?.audioQuality ?? .fileFormat).sorted(matches)
     }
 
     private var headingSubtitle: String {

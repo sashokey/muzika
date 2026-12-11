@@ -360,7 +360,7 @@ enum LibraryDefaultView: String, CaseIterable, Identifiable {
     }
 }
 
-enum QualityDisplay: String, CaseIterable, Identifiable {
+nonisolated enum QualityDisplay: String, CaseIterable, Identifiable, Sendable {
     case fileFormat = "File format"
     case bitDepth = "Bit Depth"
     case sampleRate = "Sample Rate"
@@ -377,6 +377,15 @@ enum QualityDisplay: String, CaseIterable, Identifiable {
         }
     }
 
+    func compare(_ lhs: AudioTrack, _ rhs: AudioTrack) -> ComparisonResult {
+        switch self {
+        case .fileFormat: lhs.codecTitle.localizedStandardCompare(rhs.codecTitle)
+        case .bitDepth: (lhs.bitDepth ?? 0).compared(to: rhs.bitDepth ?? 0)
+        case .sampleRate: (lhs.sampleRate ?? 0).compared(to: rhs.sampleRate ?? 0)
+        case .bitrate: (lhs.bitrate ?? 0).compared(to: rhs.bitrate ?? 0)
+        }
+    }
+
     func value(for track: AudioTrack) -> String {
         switch self {
         case .fileFormat: track.codecTitle
@@ -384,6 +393,13 @@ enum QualityDisplay: String, CaseIterable, Identifiable {
         case .sampleRate: track.formattedSampleRate ?? "—"
         case .bitrate: track.formattedBitrate ?? "—"
         }
+    }
+}
+
+private extension Comparable {
+    func compared(to other: Self) -> ComparisonResult {
+        if self == other { return .orderedSame }
+        return self < other ? .orderedAscending : .orderedDescending
     }
 }
 

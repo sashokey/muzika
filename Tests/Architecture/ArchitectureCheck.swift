@@ -35,6 +35,7 @@ enum ArchitectureCheck {
         try checkDisconnectedQueue(root, check)
         try checkHistoryChanges(root, check)
         try checkInterruptedHistory(root, check)
+        checkQualitySorting(check)
         if !failures.isEmpty {
             FileHandle.standardError.write(Data((failures.joined(separator: "\n") + "\n").utf8))
             exit(1)
@@ -92,6 +93,29 @@ enum ArchitectureCheck {
         require(track.albumKey.artist == AudioTrack.artistKey("Solo"), "Grouping still uses the track artist")
         require(OfflineTrackFilters.Metadata.albumArtist.matches(track)
                 && !OfflineTrackFilters.Metadata.complete.matches(track), "Missing Album Artist filter")
+    }
+
+    private static func checkQualitySorting(_ check: (Bool, String) -> Void) {
+        func sample(_ codec: String, _ depth: Int, _ rate: Double, _ bitrate: Int) -> AudioTrack {
+            AudioTrack(id: codec, url: URL(filePath: "/fixture/" + codec), title: codec, artist: "", album: "",
+                       albumArtist: "", genre: "", discNumber: 1, trackNumber: 1, year: nil, duration: 12,
+                       codec: codec, bitDepth: depth, sampleRate: rate, bitrate: bitrate, channels: 2,
+                       addedAt: .distantPast, isTemporary: false)
+        }
+        let high = sample("FLAC", 24, 96_000, 900_000)
+        let low = sample("WAV", 16, 44_100, 1_411_200)
+        let tracks = [high, low]
+        let order = TrackSortOrder(key: .quality)
+        check(order.displaying(.sampleRate).sorted(tracks) == [low, high], "Sample rate was sorted by codec")
+        check(order.displaying(.bitDepth).sorted(tracks) == [low, high], "Bit depth was sorted by codec")
+        check(order.displaying(.bitrate).sorted(tracks) == [high, low], "Bitrate was sorted as text")
+        check(order.displaying(.fileFormat).sorted(tracks) == [high, low], "File format sorting changed")
+        var reverse = order.displaying(.sampleRate)
+        reverse.descending = true
+        check(reverse.sorted(tracks) == [high, low] && reverse.compare(high, low) == .orderedAscending,
+              "Descending sample rate and the header comparator disagree")
+        check(OfflineTrackFilters.Quality.all.matches(low) && OfflineTrackFilters.Quality.highResolution.matches(high)
+              && !OfflineTrackFilters.Quality.highResolution.matches(low), "Unexpected quality filter")
     }
 
     @MainActor

@@ -92,7 +92,7 @@ nonisolated enum BrowseSort: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    func compare(_ lhs: AudioTrack, _ rhs: AudioTrack) -> ComparisonResult {
+    func compare(_ lhs: AudioTrack, _ rhs: AudioTrack, quality: QualityDisplay = .fileFormat) -> ComparisonResult {
         switch self {
         case .title:
             lhs.title.localizedStandardCompare(rhs.title)
@@ -103,7 +103,7 @@ nonisolated enum BrowseSort: String, CaseIterable, Identifiable, Sendable {
         case .recentlyAdded:
             rhs.addedAt.compare(lhs.addedAt)
         case .quality:
-            lhs.quality.localizedStandardCompare(rhs.quality)
+            quality.compare(lhs, rhs)
         case .duration:
             lhs.duration < rhs.duration ? .orderedAscending : lhs.duration > rhs.duration ? .orderedDescending : .orderedSame
         case .trackNumber:
@@ -128,9 +128,9 @@ nonisolated enum BrowseSort: String, CaseIterable, Identifiable, Sendable {
         return lhs.url.lastPathComponent.localizedStandardCompare(rhs.url.lastPathComponent)
     }
 
-    func sorted(_ tracks: [AudioTrack], descending: Bool = false) -> [AudioTrack] {
+    func sorted(_ tracks: [AudioTrack], descending: Bool = false, quality: QualityDisplay = .fileFormat) -> [AudioTrack] {
         tracks.sorted { lhs, rhs in
-            let result = compare(lhs, rhs)
+            let result = compare(lhs, rhs, quality: quality)
             if result == .orderedSame {
                 let title = lhs.title.localizedStandardCompare(rhs.title)
                 return title == .orderedSame ? lhs.id < rhs.id : title == .orderedAscending
