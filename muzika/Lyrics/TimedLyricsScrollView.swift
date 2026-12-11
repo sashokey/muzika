@@ -19,6 +19,7 @@ struct TimedLyricsConfiguration {
     let seek: @MainActor (Double) -> Void
     var duration: Double? = nil
     var highlighting: TimedLyricsHighlighting = .progressive
+    var visible = true
 
     var highlightsProgressively: Bool { highlighting == .progressive && !reduceMotion }
 }
@@ -153,11 +154,26 @@ final class TimedLyricsScrollView: NSScrollView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if window == nil {
+        let notifications = NotificationCenter.default
+        let occlusionChanged = NSWindow.didChangeOcclusionStateNotification
+        notifications.removeObserver(self, name: occlusionChanged, object: nil)
+        if let window {
+            notifications.addObserver(self, selector: #selector(updateClocks), name: occlusionChanged, object: window)
+        } else {
             if let motion { finishMotion(id: motion.id) }
             clearGapExit()
         }
         updateDeviceScale()
+        updateClocks()
+    }
+
+    override func viewDidHide() {
+        super.viewDidHide()
+        updateClocks()
+    }
+
+    override func viewDidUnhide() {
+        super.viewDidUnhide()
         updateClocks()
     }
 
@@ -626,9 +642,10 @@ final class TimedLyricsScrollView: NSScrollView {
         return row
     }
 
-    private func updateClocks() {
-        let attached = window != nil
-        let wantsTicker = attached && (configuration?.playing == true || manualUntil != nil)
+    @objc private func updateClocks() {
+        let visible = configuration?.visible == true && !isHiddenOrHasHiddenAncestor &&
+            window?.occlusionState.contains(.visible) == true
+        let wantsTicker = visible && (configuration?.playing == true || manualUntil != nil)
         if wantsTicker, ticker == nil {
             let timer = Timer(timeInterval: 1.0 / 30, target: self, selector: #selector(tick), userInfo: nil, repeats: true)
             ticker = timer
@@ -637,7 +654,7 @@ final class TimedLyricsScrollView: NSScrollView {
             ticker?.invalidate()
             ticker = nil
         }
-        let wantsDisplayLink = attached && (activeGap != nil || fillingRow != nil) &&
+        let wantsDisplayLink = visible && (activeGap != nil || fillingRow != nil) &&
             configuration?.playing == true && configuration?.reduceMotion == false
         if wantsDisplayLink, displayLink == nil {
             let link = displayLink(target: self, selector: #selector(updatePlaybackProgress))

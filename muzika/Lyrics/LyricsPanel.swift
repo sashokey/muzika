@@ -24,6 +24,8 @@ struct LyricsPanel: View {
     @State private var visibleRows = 0..<0
     @State private var incompatibleLines: [LyricsLine]?
 
+    private var isVisible: Bool { isWindowVisible && scenePhase != .background }
+
     var body: some View {
         if document.isTimed {
             NativeLyrics(configuration: TimedLyricsConfiguration(
@@ -32,7 +34,7 @@ struct LyricsPanel: View {
                 playing: playing, offset: offset, textSize: textSize,
                 blur: blur && !reduceMotion && contrast != .increased,
                 reduceMotion: reduceMotion, topOverflow: topOverflow, seek: seek, duration: duration,
-                highlighting: highlighting
+                highlighting: highlighting, visible: isVisible
             ))
         } else {
             GeometryReader { geometry in
@@ -59,7 +61,7 @@ struct LyricsPanel: View {
                         if automaticallyScrollsUntimedLyrics {
                             UntimedLyricsScrollDriver(
                                 position: position, positionSnapshot: positionSnapshot?() ?? position(),
-                                duration: duration, playing: playing, visible: isWindowVisible && scenePhase != .background,
+                                duration: duration, playing: playing, visible: isVisible,
                                 reduceMotion: reduceMotion
                             )
                             .allowsHitTesting(false)

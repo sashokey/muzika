@@ -6,6 +6,11 @@ import SwiftUI
 private final class CheckPanel: NSPanel {
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
+    override var occlusionState: NSWindow.OcclusionState { simulatesVisibility ? .visible : [] }
+
+    var simulatesVisibility = false {
+        didSet { NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: self) }
+    }
 }
 
 @main
@@ -222,7 +227,53 @@ private struct InstrumentalTransitionCheck {
         try expect(ink.animation(forKey: "lyrics-emphasis-scale") == nil, "Reduce Motion must stop the scale animation")
         try expect(rows.allSatisfy { $0.animation(forKey: "lyrics-row-stagger") == nil },
                    "Reduce Motion must stop the scroll stagger")
+        try await checkPlaybackClock(view, in: window, lyrics: phrases)
         try await checkUntimedScroll()
+    }
+
+    private func checkPlaybackClock(_ view: TimedLyricsScrollView, in window: CheckPanel, lyrics: LyricsDocument) async throws {
+        var reads = 0
+        view.configure(TimedLyricsConfiguration(
+            document: lyrics, position: { reads += 1; return 0.5 }, pausedPosition: nil, playing: true,
+            offset: 0, textSize: 1, blur: false, reduceMotion: false, topOverflow: 0, seek: { _ in }
+        ))
+        func check(_ running: Bool, _ message: String) async throws {
+            let before = reads
+            try await Task.sleep(for: .milliseconds(160))
+            try expect(running ? reads - before >= 2 : reads == before, message)
+        }
+        try await check(false, "An occluded window polled playback")
+        window.simulatesVisibility = true
+        try await check(true, "Revealing the window did not restart playback updates")
+        window.simulatesVisibility = false
+        try await check(false, "Hiding the window did not stop playback updates")
+        window.simulatesVisibility = true
+        view.isHidden = true
+        try await check(false, "A hidden lyrics view polled playback")
+        view.isHidden = false
+        try await check(true, "Revealing the lyrics view did not restart playback updates")
+        view.stop()
+        try await check(false, "Dismantled lyrics still polled playback")
+
+        func panel(visible: Bool, phase: ScenePhase) -> some View {
+            LyricsPanel(document: lyrics, position: { reads += 1; return 0.5 }, playing: true, offset: 0,
+                        textSize: 1, blur: false, highlighting: .progressive, automaticallyScrollsUntimedLyrics: false,
+                        seek: { _ in }, isWindowVisible: visible)
+                .environment(\.scenePhase, phase)
+        }
+        let host = NSHostingView(rootView: panel(visible: true, phase: .active))
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        try await check(true, "Active timed lyrics never read playback")
+        for (visible, phase) in [(false, ScenePhase.active), (true, .background)] {
+            host.rootView = panel(visible: visible, phase: phase)
+            host.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(100))
+            try await check(false, "Timed lyrics ignored window or scene visibility")
+        }
+        host.rootView = panel(visible: true, phase: .active)
+        host.layoutSubtreeIfNeeded()
+        try await check(true, "Reactivating timed lyrics did not restart playback updates")
     }
 
     private func checkSequentialTiming() throws {
