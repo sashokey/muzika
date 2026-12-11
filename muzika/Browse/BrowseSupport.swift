@@ -443,7 +443,7 @@ struct BrowseArtwork: View {
     }
 
     static func cachedThumbnail(for track: AudioTrack, in library: LibraryStore, pixelSize: Int) -> CGImage? {
-        library.artworkThumbnails.image(for: "\(pixelSize):\(track.id)", song: pixelSize == songThumbnailPixels)
+        library.artworkCache.image(for: "\(pixelSize):\(track.id)", song: pixelSize == songThumbnailPixels)
     }
 
     static func loadThumbnail(for track: AudioTrack, in library: LibraryStore, pixelSize: Int) async -> CGImage? {
@@ -452,7 +452,7 @@ struct BrowseArtwork: View {
         guard let data = await library.artwork(for: track), !Task.isCancelled, revision == library.artworkRevision,
               let image = await CoverDecoding.image(data, limit: pixelSize), !Task.isCancelled,
               revision == library.artworkRevision else { return nil }
-        library.artworkThumbnails.insert(image, for: "\(pixelSize):\(track.id)", song: pixelSize == songThumbnailPixels)
+        library.artworkCache.insert(image, for: "\(pixelSize):\(track.id)", song: pixelSize == songThumbnailPixels)
         return image
     }
 

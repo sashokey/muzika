@@ -42,6 +42,7 @@ enum ArchitectureCheck {
         try checkDisconnectedQueue(root, check)
         try checkHistoryChanges(root, check)
         try checkInterruptedHistory(root, check)
+        try await checkDisappearingSource(root, check)
         let defaults = MemoryDefaults()
         let settingsFile = root.appending(path: "settings.json")
         let history = HistoryStore(file: settingsFile, defaults: defaults)
@@ -180,6 +181,27 @@ enum ArchitectureCheck {
                 check(read.events.map(\.seconds) == [45, 3], "An interrupted initial write blocked future saves")
             }
         }
+    }
+
+    @MainActor
+    private static func checkDisappearingSource(_ root: URL, _ check: (Bool, String) -> Void) async throws {
+        let first = root.appending(path: "removable", directoryHint: .isDirectory)
+        let second = root.appending(path: "fixed", directoryHint: .isDirectory)
+        let moved = root.appending(path: "detached", directoryHint: .isDirectory)
+        for url in [first, second] {
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+        }
+        let song = track("disappearing", in: first)
+        let previous = IndexedAudioFile(track: song, stamp: nil, metadataVersion: 1)
+        let sources = [LibrarySource(url: first), LibrarySource(url: second)]
+        let result = await LibraryScanner.scan(sources, reusing: [song.id: previous]) { progress in
+            if progress.completedSources == 1, progress.currentSourceName == "fixed" {
+                try? FileManager.default.moveItem(at: first, to: moved)
+            }
+        }
+        check(FileManager.default.fileExists(atPath: moved.path), "Did not simulate an unmounted source")
+        check(result.files[song.id]?.track == song && result.sources.first?.status == .unavailable,
+              "A drive that vanished before publication lost its indexed tracks")
     }
 
     private static func checkQueue() throws {

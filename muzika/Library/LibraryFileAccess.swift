@@ -19,3 +19,57 @@ nonisolated struct LibraryFolderSelection {
         }
     }
 }
+
+nonisolated struct LibraryFileAccess {
+    typealias SourceUpdate = (previous: LibrarySource, current: LibrarySource)
+
+    let track: AudioTrack
+    let sources: [LibrarySource]
+    let temporaryLease: SecurityScopeLease?
+
+    func resolve() -> (lease: SecurityScopeLease?, updates: [SourceUpdate]) {
+        guard MusicLibraryAccess.currentUser.permittedURL(track.url) != nil else { return (nil, []) }
+        let path = track.url.path
+        var updates: [SourceUpdate] = []
+        for previous in sources where previous.url.containsFile(atPath: path) {
+            var source = previous
+            let lease = source.open()
+            if source != previous { updates.append((previous, source)) }
+            if let lease, FileManager.default.isReadableFile(atPath: path), !track.url.needsDownload {
+                return (lease, updates)
+            }
+        }
+        if let temporaryLease, FileManager.default.isReadableFile(atPath: path), !track.url.needsDownload {
+            return (temporaryLease, updates)
+        }
+        guard let lease = SecurityScopeLease(url: track.url),
+              FileManager.default.isReadableFile(atPath: path), !track.url.needsDownload else { return (nil, updates) }
+        return (lease, updates)
+    }
+
+    @concurrent
+    func readArtwork() async -> (Data?, [SourceUpdate]) {
+        guard !Task.isCancelled else { return (nil, []) }
+        let result = resolve()
+        guard let lease = result.lease, !Task.isCancelled else { return (nil, result.updates) }
+        defer { withExtendedLifetime(lease) {} }
+        return (await AudioFileMetadata.artwork(at: track.url), result.updates)
+    }
+
+    static func checkingAvailability(_ registered: [LibrarySource]) -> [LibrarySource] {
+        var checked = registered
+        for index in checked.indices {
+            var source = checked[index]
+            if let lease = source.open(), source.url.path == checked[index].url.path,
+               FileManager.default.isReadableFile(atPath: source.url.path),
+               (try? source.url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
+                source.report(.ready, count: source.trackCount)
+                checked[index] = source
+                withExtendedLifetime(lease) {}
+            } else {
+                checked[index].report(.unavailable, count: checked[index].trackCount)
+            }
+        }
+        return checked
+    }
+}

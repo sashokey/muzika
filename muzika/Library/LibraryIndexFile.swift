@@ -7,6 +7,7 @@ nonisolated enum LibraryIndexFile {
         let files: [IndexedAudioFile]
         let lastCompletedScan: Date?
         let issues: [LibraryScanIssue]?
+        var sidecars: LibrarySidecars? = nil
     }
 
     enum ReadResult {

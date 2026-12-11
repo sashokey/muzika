@@ -70,7 +70,7 @@ struct MainWindow: View {
         .onDrop(of: [.fileURL], isTargeted: $showDrop, perform: receive)
         .task { state.start() }
         .task(id: scanSchedule) { await state.runScheduledScans(scanSchedule) }
-        .onChange(of: state.library.revision) { _, _ in
+        .onChange(of: state.library.catalogRevision) { _, _ in
             state.playback.reconcileLibrary()
         }
         .onAppear { installKeyboard() }

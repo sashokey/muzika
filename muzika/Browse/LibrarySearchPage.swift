@@ -116,7 +116,7 @@ struct LibrarySearchPage: View {
         .onReceive(NotificationCenter.default.publisher(for: .refreshLibraryPage)) { _ in
             if scope == .lyrics { refreshLyrics() }
         }
-        .task(id: LyricQuery(scope: scope, terms: terms, revision: library.revision, refresh: refresh)) {
+        .task(id: LyricQuery(scope: scope, terms: terms, revision: library.lyricsRevision, refresh: refresh)) {
             await findLyrics()
         }
         .sheet(item: $details) { TrackInfoView(library: library, track: $0) }
@@ -370,7 +370,7 @@ struct LibrarySearchPage: View {
         indexedCount = 0
         let terms = terms
         guard scope == .lyrics, !terms.isEmpty || refresh > 0 else { return }
-        lyricIndex.useRevision(library.revision)
+        lyricIndex.useRevision(library.lyricsRevision)
         searchingLyrics = true
         do {
             try await Task.sleep(for: .milliseconds(160))

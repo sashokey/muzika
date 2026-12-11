@@ -6,15 +6,65 @@ nonisolated struct LibraryFileStamp: Codable, Equatable, Sendable {
     let size: Int
 }
 
-nonisolated struct IndexedAudioFile: Codable, Sendable {
+nonisolated extension LibraryFileStamp {
+    init?(_ values: URLResourceValues) {
+        guard let modifiedAt = values.contentModificationDate, let size = values.fileSize else { return nil }
+        self.init(modifiedAt: modifiedAt, size: size)
+    }
+}
+
+nonisolated struct IndexedAudioFile: Codable, Equatable, Sendable {
     let track: AudioTrack
     let stamp: LibraryFileStamp?
     var metadataVersion: Int? = nil
 }
 
+nonisolated struct LibrarySidecars: Codable, Sendable {
+    struct Files: Codable, Sendable {
+        private var stamps: [String: LibraryFileStamp]? = [:]
+
+        mutating func add(_ url: URL, values: URLResourceValues) {
+            guard let stamp = LibraryFileStamp(values) else {
+                stamps = nil
+                return
+            }
+            stamps?[url.path] = stamp
+        }
+
+        func matches(_ previous: Self?) -> Bool {
+            stamps != nil && stamps == previous?.stamps
+        }
+
+        mutating func retain(where matches: (String) -> Bool) {
+            stamps = stamps?.filter { matches($0.key) }
+        }
+    }
+
+    private(set) var artwork = Files()
+    private(set) var lyrics = Files()
+
+    mutating func retain(where matches: (String) -> Bool) {
+        artwork.retain(where: matches)
+        lyrics.retain(where: matches)
+    }
+
+    mutating func record(_ url: URL, suffix: String, values: URLResourceValues) {
+        switch suffix {
+        case "jpg", "jpeg", "png":
+            let name = url.deletingPathExtension().lastPathComponent.lowercased()
+            if ["cover", "folder", "front"].contains(name) { artwork.add(url, values: values) }
+        case "lrc", "mlrc":
+            lyrics.add(url, values: values)
+        default:
+            break
+        }
+    }
+}
+
 nonisolated struct LibraryScanReport: Sendable {
     var sources: [LibrarySource] = []
     var files: [String: IndexedAudioFile] = [:]
+    var sidecars = LibrarySidecars()
     var errors = LibraryReadErrors()
 }
 
@@ -172,8 +222,11 @@ nonisolated enum LibraryScanner {
                FileManager.default.isReadableFile(atPath: source.url.path),
                (try? source.url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
                 let previousReadErrorCount = report.errors.count - report.errors.offlineItems.count
-                let children = await audioFiles(in: lease.canonicalURL, errors: &report.errors,
-                                                musicAccess: musicAccess, control: control)
+                let children = await audioFiles(
+                    in: lease.canonicalURL, errors: &report.errors, musicAccess: musicAccess, control: control
+                ) { url, suffix, values in
+                    report.sidecars.record(url, suffix: suffix, values: values)
+                }
                 if previousReadErrorCount == report.errors.count - report.errors.offlineItems.count {
                     readableRoots.append(source.url)
                 } else {
@@ -216,6 +269,14 @@ nonisolated enum LibraryScanner {
             progress.completedSources += 1
         }
         guard await control.checkpoint() else { return report }
+        let checked = LibraryFileAccess.checkingAvailability(report.sources)
+        for index in checked.indices where report.sources[index].status == .ready && checked[index].status == .unavailable {
+            let source = checked[index]
+            protectedRoots.append(source.url)
+            report.sources[index] = source
+            report.errors.source = source
+            report.errors.add(source.url, "The folder is unavailable.")
+        }
         func fullyReadable(_ id: String) -> Bool {
             let readableDepth = readableRoots.lazy.filter { $0.containsFile(atPath: id) }.map { $0.path.count }.max() ?? -1
             let protectedDepth = protectedRoots.lazy.filter { $0.containsFile(atPath: id) }.map { $0.path.count }.max() ?? -1
@@ -307,7 +368,8 @@ nonisolated enum LibraryScanner {
         in root: URL,
         errors: inout LibraryReadErrors,
         musicAccess: MusicLibraryAccess,
-        control: LibraryScanControl? = nil
+        control: LibraryScanControl? = nil,
+        onSidecar: (URL, String, URLResourceValues) -> Void = { _, _, _ in }
     ) async -> [Candidate] {
         let keys: Set<URLResourceKey> = [
             .isDirectoryKey, .isRegularFileKey, .fileSizeKey, .contentModificationDateKey,
@@ -358,9 +420,15 @@ nonisolated enum LibraryScanner {
                 do {
                     let values = try child.resourceValues(forKeys: keys)
                     guard values.isSymbolicLink != true else { continue }
-                    let isAudio = values.isRegularFile == true &&
-                        AudioFileMetadata.supportedExtensions.contains(child.pathExtension.lowercased())
-                    guard isAudio || values.isDirectory == true else { continue }
+                    if values.isRegularFile == true {
+                        let suffix = child.pathExtension.lowercased()
+                        guard AudioFileMetadata.supportedExtensions.contains(suffix) else {
+                            onSidecar(child, suffix, values)
+                            continue
+                        }
+                    } else if values.isDirectory != true {
+                        continue
+                    }
                     if child.needsDownload(status: values.ubiquitousItemDownloadingStatus) {
                         errors.skipOffline(child)
                     } else if values.isDirectory == true {
@@ -378,13 +446,7 @@ nonisolated enum LibraryScanner {
     }
 
     private static func candidate(at url: URL, values: URLResourceValues) -> Candidate {
-        let stamp: LibraryFileStamp?
-        if let modifiedAt = values.contentModificationDate, let size = values.fileSize {
-            stamp = LibraryFileStamp(modifiedAt: modifiedAt, size: size)
-        } else {
-            stamp = nil
-        }
-        return Candidate(url: url.canonicalized, stamp: stamp)
+        Candidate(url: url.canonicalized, stamp: LibraryFileStamp(values))
     }
 
     private static func indexed(
