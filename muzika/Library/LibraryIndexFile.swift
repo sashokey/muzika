@@ -5,9 +5,15 @@ nonisolated enum LibraryIndexFile {
         let version: Int?
         let sources: [LibrarySource]
         let files: [IndexedAudioFile]
-        let lastCompletedScan: Date?
+        var lastCompletedScan: Date?
         let issues: [LibraryScanIssue]?
         var sidecars: LibrarySidecars? = nil
+        var revision: UUID? = nil
+    }
+
+    private struct ScanDate: Codable {
+        let revision: UUID
+        let date: Date
     }
 
     enum ReadResult {
@@ -30,8 +36,18 @@ nonisolated enum LibraryIndexFile {
         let decoder = JSONDecoder()
         let version = try decoder.decode(Header.self, from: data).version ?? 0
         guard (0...1).contains(version) else { return .unsupported(version) }
-        let snapshot = try decoder.decode(Snapshot.self, from: data)
+        var snapshot = try decoder.decode(Snapshot.self, from: data)
+        if let revision = snapshot.revision,
+           let bytes = try? Data(contentsOf: url.appendingPathExtension("scan")),
+           let stamp = try? decoder.decode(ScanDate.self, from: bytes), stamp.revision == revision {
+            snapshot.lastCompletedScan = stamp.date
+        }
         return .snapshot(snapshot, requiresMigration: version == 0)
+    }
+
+    static func saveScanDate(_ date: Date, for revision: UUID, at url: URL) throws {
+        let stamp = ScanDate(revision: revision, date: date)
+        try JSONEncoder().encode(stamp).write(to: url.appendingPathExtension("scan"), options: .atomic)
     }
 
     static func write(_ snapshot: Snapshot, to url: URL) throws {

@@ -26,7 +26,7 @@ enum MetadataChecks {
         ArchitectureCheck.require(track.title == "A=B", "A later title displaced the first value or split at a second equals sign")
 
         let index = directory.appending(path: "index.json")
-        let stamp = LibraryFileStamp(try file.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey]))
+        let stamp = LibraryFileStamp(try file.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey, .fileIdentifierKey]))
         let previous = IndexedAudioFile(track: sample("FLAC", url: file), stamp: stamp, metadataVersion: 2)
         try LibraryIndexFile.write(.init(version: 1, sources: [LibrarySource(url: directory)], files: [previous],
                                          lastCompletedScan: .now, issues: []), to: index)

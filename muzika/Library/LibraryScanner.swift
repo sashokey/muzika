@@ -4,12 +4,13 @@ import Synchronization
 nonisolated struct LibraryFileStamp: Codable, Equatable, Sendable {
     let modifiedAt: Date
     let size: Int
+    var fileIdentifier: UInt64? = nil
 }
 
 nonisolated extension LibraryFileStamp {
     init?(_ values: URLResourceValues) {
         guard let modifiedAt = values.contentModificationDate, let size = values.fileSize else { return nil }
-        self.init(modifiedAt: modifiedAt, size: size)
+        self.init(modifiedAt: modifiedAt, size: size, fileIdentifier: values.fileIdentifier)
     }
 }
 
@@ -122,7 +123,6 @@ nonisolated struct TemporaryAudioFile: Sendable {
 
 nonisolated struct LibraryScanIssue: Identifiable, Codable, Equatable, Sendable {
     let sourceID: UUID?
-    let sourceName: String?
     let url: URL
     let message: String
 
@@ -166,11 +166,11 @@ nonisolated struct LibraryScanIssue: Identifiable, Codable, Equatable, Sendable 
 nonisolated struct LibraryReadErrors: Sendable {
     var source: LibrarySource?
     private(set) var issues: [LibraryScanIssue] = []
-    private(set) var offlineItems: Set<URL> = []
+    private(set) var offlineItems: Set<String> = []
     var count: Int { issues.count }
 
     mutating func add(_ url: URL, _ message: String) {
-        issues.append(LibraryScanIssue(sourceID: source?.id, sourceName: source?.name, url: url, message: message))
+        issues.append(LibraryScanIssue(sourceID: source?.id, url: url, message: message))
     }
 
     mutating func add(_ url: URL, _ error: any Error) {
@@ -178,9 +178,19 @@ nonisolated struct LibraryReadErrors: Sendable {
     }
 
     mutating func skipOffline(_ url: URL) {
-        if offlineItems.insert(url.canonicalized).inserted {
+        if offlineItems.insert(url.canonicalized.path).inserted {
             add(url, "The item is not available offline.")
         }
+    }
+
+    func isOffline(_ path: String) -> Bool {
+        var current = path
+        while !current.isEmpty {
+            if offlineItems.contains(current) { return true }
+            guard let slash = current.lastIndex(of: "/") else { return false }
+            current.removeSubrange(slash...)
+        }
+        return offlineItems.contains("/")
     }
 
     var summary: String? {
@@ -189,6 +199,57 @@ nonisolated struct LibraryReadErrors: Sendable {
             : String(localized: "Could not read \(count) items.")
         let examples = issues.prefix(3).map { String(localized: "\($0.url.lastPathComponent): \($0.localizedMessage)") }
         return ([header] + examples).joined(separator: "\n")
+    }
+}
+
+private nonisolated struct OpenedSource {
+    let original: URL
+    let source: LibrarySource
+    let lease: SecurityScopeLease?
+
+    init(_ registered: LibrarySource, access: MusicLibraryAccess) {
+        original = registered.url
+        var resolved = registered
+        if !access.contains(original), let opened = resolved.open(), !access.contains(opened.canonicalURL) {
+            source = resolved
+            lease = opened
+        } else {
+            source = registered
+            lease = nil
+        }
+    }
+}
+
+private nonisolated struct ScannedFiles {
+    private let byID: [AudioTrack.ID: IndexedAudioFile]
+    let byPath: [String: IndexedAudioFile]
+
+    init(_ files: [AudioTrack.ID: IndexedAudioFile], sources: [OpenedSource] = []) {
+        byID = files
+        let moves = sources.filter { $0.original.path != $0.source.url.path }
+            .sorted { $0.original.path.count > $1.original.path.count }
+        var located: [String: IndexedAudioFile] = [:]
+        located.reserveCapacity(files.count)
+        for file in files.values {
+            let path = file.track.url.path
+            guard let move = moves.first(where: { $0.original.containsFile(atPath: path) }) else {
+                if located[path] == nil { located[path] = file }
+                continue
+            }
+            let relative = path.dropFirst(move.original.path.count).drop(while: { $0 == "/" })
+            let url = move.source.url.appending(path: String(relative), directoryHint: .notDirectory)
+            located[url.path] = IndexedAudioFile(
+                track: file.track.identified(as: file.track.id, at: url),
+                stamp: file.stamp, metadataVersion: file.metadataVersion
+            )
+        }
+        byPath = located
+    }
+
+    func newID(for path: String) -> AudioTrack.ID {
+        var candidate = path
+        while byID[candidate] != nil { candidate = "file:" + candidate }
+        return candidate
     }
 }
 
@@ -204,6 +265,8 @@ nonisolated enum LibraryScanner {
         onProgress: @Sendable (LibraryScanProgress) async -> Void = { _ in }
     ) async -> LibraryScanReport {
         var report = LibraryScanReport()
+        let opened = sources.map { OpenedSource($0, access: musicAccess) }
+        let catalog = ScannedFiles(previous, sources: opened)
         var seenPaths: Set<String> = []
         var readableRoots: [URL] = []
         var protectedRoots: [URL] = []
@@ -211,14 +274,13 @@ nonisolated enum LibraryScanner {
         let clock = ContinuousClock()
         var lastUpdate = clock.now
         let scannedAt = Date()
-        for var source in sources {
+        for location in opened {
             guard await control.checkpoint() else { return report }
+            var source = location.source
             report.errors.source = source
             progress.currentSourceName = source.name
             await onProgress(progress)
-            let originalURL = source.url
-            if !musicAccess.contains(originalURL), let lease = source.open(),
-               !musicAccess.contains(lease.canonicalURL),
+            if let lease = location.lease,
                FileManager.default.isReadableFile(atPath: source.url.path),
                (try? source.url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
                 let previousReadErrorCount = report.errors.count - report.errors.offlineItems.count
@@ -234,13 +296,17 @@ nonisolated enum LibraryScanner {
                 }
                 for candidate in children {
                     guard await control.checkpoint() else { return report }
-                    let id = candidate.url.path
-                    guard source.url.containsFile(atPath: id), seenPaths.insert(id).inserted else { continue }
-                    if mode != .cleanup {
+                    let path = candidate.url.path
+                    guard source.url.containsFile(atPath: path), seenPaths.insert(path).inserted else { continue }
+                    let prior = catalog.byPath[path]
+                    let id = prior?.track.id ?? catalog.newID(for: path)
+                    if mode == .cleanup {
+                        report.files[id] = prior
+                    } else {
                         do {
                             report.files[id] = try await indexed(
-                                candidate,
-                                previous: previous[id],
+                                candidate, id: id,
+                                previous: prior,
                                 addedAt: scannedAt,
                                 isTemporary: false,
                                 force: mode == .force
@@ -248,6 +314,7 @@ nonisolated enum LibraryScanner {
                         } catch is CancellationError {
                             return report
                         } catch {
+                            report.files[id] = prior
                             report.errors.add(candidate.url, error)
                         }
                     }
@@ -261,9 +328,9 @@ nonisolated enum LibraryScanner {
                 source.report(.ready, count: 0)
                 withExtendedLifetime(lease) {}
             } else {
-                protectedRoots.append(originalURL)
+                protectedRoots.append(source.url)
                 source.report(.unavailable, count: 0)
-                report.errors.add(originalURL, "The folder is unavailable.")
+                report.errors.add(source.url, "The folder is unavailable.")
             }
             report.sources.append(source)
             progress.completedSources += 1
@@ -282,26 +349,19 @@ nonisolated enum LibraryScanner {
             let protectedDepth = protectedRoots.lazy.filter { $0.containsFile(atPath: id) }.map { $0.path.count }.max() ?? -1
             return readableDepth > protectedDepth
         }
-        if mode == .cleanup {
-            report.files = previous.filter { id, _ in
-                seenPaths.contains(id) || !fullyReadable(id)
-            }
-        } else if !protectedRoots.isEmpty {
-            for (id, indexedFile) in previous where report.files[id] == nil {
-                if protectedRoots.contains(where: { $0.containsFile(atPath: id) }),
-                   !fullyReadable(id) {
-                    report.files[id] = indexedFile
+        if !protectedRoots.isEmpty {
+            for (path, file) in catalog.byPath where report.files[file.track.id] == nil {
+                if protectedRoots.contains(where: { $0.containsFile(atPath: path) }), !fullyReadable(path) {
+                    report.files[file.track.id] = file
                 }
             }
         }
         if !report.errors.offlineItems.isEmpty {
-            report.files = report.files.filter { id, _ in
-                !report.errors.offlineItems.contains { $0.path == id || $0.containsFile(atPath: id) }
-            }
+            report.files = report.files.filter { !report.errors.isOffline($0.value.track.url.path) }
         }
         for index in report.sources.indices {
             let source = report.sources[index]
-            let count = report.files.keys.count { source.url.containsFile(atPath: $0) }
+            let count = report.files.values.count { source.url.containsFile(atPath: $0.track.url.path) }
             report.sources[index].report(source.status, count: count)
         }
         progress.currentSourceName = nil
@@ -315,6 +375,7 @@ nonisolated enum LibraryScanner {
         permanent: [String: IndexedAudioFile],
         musicAccess: MusicLibraryAccess = .currentUser
     ) async -> ([TemporaryAudioFile], LibraryReadErrors) {
+        let catalog = ScannedFiles(permanent)
         var files: [TemporaryAudioFile] = []
         var errors = LibraryReadErrors()
         var seen: Set<String> = []
@@ -330,8 +391,8 @@ nonisolated enum LibraryScanner {
                 errors.skipOffline(url)
                 continue
             }
-            if let permanentFile = permanent[lease.canonicalURL.path] {
-                if seen.insert(permanentFile.track.id).inserted {
+            if let permanentFile = catalog.byPath[lease.canonicalURL.path] {
+                if seen.insert(lease.canonicalURL.path).inserted {
                     files.append(TemporaryAudioFile(file: permanentFile, lease: lease))
                 }
                 continue
@@ -343,10 +404,11 @@ nonisolated enum LibraryScanner {
                 guard seen.insert(id).inserted else { continue }
                 do {
                     let file: IndexedAudioFile
-                    if let permanentFile = permanent[id] {
+                    if let permanentFile = catalog.byPath[id] {
                         file = permanentFile
                     } else {
-                        file = try await indexed(candidate, previous: nil, addedAt: openedAt, isTemporary: true)
+                        file = try await indexed(candidate, id: catalog.newID(for: id), previous: nil,
+                                                 addedAt: openedAt, isTemporary: true)
                     }
                     files.append(TemporaryAudioFile(file: file, lease: lease))
                 } catch is CancellationError {
@@ -372,7 +434,7 @@ nonisolated enum LibraryScanner {
         onSidecar: (URL, String, URLResourceValues) -> Void = { _, _, _ in }
     ) async -> [Candidate] {
         let keys: Set<URLResourceKey> = [
-            .isDirectoryKey, .isRegularFileKey, .fileSizeKey, .contentModificationDateKey,
+            .isDirectoryKey, .isRegularFileKey, .fileSizeKey, .contentModificationDateKey, .fileIdentifierKey,
             .ubiquitousItemDownloadingStatusKey, .isPackageKey, .isSymbolicLinkKey
         ]
         do {
@@ -451,6 +513,7 @@ nonisolated enum LibraryScanner {
 
     private static func indexed(
         _ candidate: Candidate,
+        id: AudioTrack.ID,
         previous: IndexedAudioFile?,
         addedAt: Date,
         isTemporary: Bool,
@@ -465,6 +528,7 @@ nonisolated enum LibraryScanner {
             addedAt: previous?.track.addedAt ?? addedAt,
             isTemporary: isTemporary
         )
-        return IndexedAudioFile(track: track, stamp: candidate.stamp, metadataVersion: metadataVersion)
+        return IndexedAudioFile(track: track.identified(as: id, at: candidate.url),
+                                stamp: candidate.stamp, metadataVersion: metadataVersion)
     }
 }

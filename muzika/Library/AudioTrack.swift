@@ -12,8 +12,8 @@ nonisolated struct AudioAlbumKey: Hashable, Sendable {
 }
 
 nonisolated struct AudioTrack: Identifiable, Codable, Hashable, Sendable {
-    let id: String
-    let url: URL
+    private(set) var id: String
+    private(set) var url: URL
     let title: String
     let artist: String
     let album: String
@@ -32,6 +32,13 @@ nonisolated struct AudioTrack: Identifiable, Codable, Hashable, Sendable {
     var isTemporary: Bool
     var trackTotal: Int? = nil
     var discTotal: Int? = nil
+
+    func identified(as id: String, at url: URL) -> Self {
+        var track = self
+        track.id = id
+        track.url = url
+        return track
+    }
 
     var albumKey: AudioAlbumKey {
         AudioAlbumKey(title: Self.artistKey(album), artist: Self.artistKey(albumArtist.isEmpty ? artist : albumArtist))
@@ -93,7 +100,12 @@ nonisolated struct LibrarySource: Identifiable, Codable, Hashable, Sendable {
 
     let id: UUID
     private(set) var url: URL
+    private enum CodingKeys: String, CodingKey {
+        case id, url, bookmark, status, trackCount
+    }
+
     private var bookmark: Data?
+    private var liveReference: NSURL?
     private(set) var status: Status
     private(set) var trackCount: Int
 
@@ -113,20 +125,24 @@ nonisolated struct LibrarySource: Identifiable, Codable, Hashable, Sendable {
 
     mutating func open() -> SecurityScopeLease? {
         guard !MusicLibraryAccess.currentUser.contains(url) else { return nil }
-        guard let bookmark else { return SecurityScopeLease(url: url) }
         var stale = false
-        guard let resolved = try? URL(
-            resolvingBookmarkData: bookmark,
-            options: [.withSecurityScope, .withoutUI, .withoutMounting],
-            relativeTo: nil,
-            bookmarkDataIsStale: &stale
-        ), let lease = SecurityScopeLease(url: resolved) else {
-            return SecurityScopeLease(url: url)
+        let resolved = bookmark.flatMap {
+            try? URL(resolvingBookmarkData: $0, options: [.withSecurityScope, .withoutUI, .withoutMounting],
+                     relativeTo: nil, bookmarkDataIsStale: &stale)
         }
+        let scoped = resolved.flatMap { SecurityScopeLease(url: $0) }
+        if let location = liveReference?.filePathURL, location.path != (scoped?.canonicalURL ?? url).path,
+           let moved = SecurityScopeLease(url: location) {
+            url = moved.canonicalURL
+            bookmark = moved.bookmark() ?? bookmark
+            return moved
+        }
+        guard let lease = scoped ?? SecurityScopeLease(url: url) else { return nil }
         url = lease.canonicalURL
-        if stale, let renewed = lease.bookmark() {
-            self.bookmark = renewed
+        if liveReference == nil, let reference = CFURLCreateFileReferenceURL(nil, url as CFURL, nil) {
+            liveReference = reference.takeRetainedValue() as NSURL
         }
+        if stale, let renewed = lease.bookmark() { bookmark = renewed }
         return lease
     }
 

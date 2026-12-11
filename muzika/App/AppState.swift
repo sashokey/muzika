@@ -49,6 +49,7 @@ final class AppState {
         self.preferences = preferences
         self.playback = playback
         self.system = system
+        library.onCatalogChange = { [weak playback] in playback?.reconcileLibrary() }
         playback.onTrackStarted = { [weak history] track in history?.started(track) }
         playback.onListen = { [weak history] track, seconds in history?.listened(track, seconds: seconds) }
         if let system {

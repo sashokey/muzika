@@ -45,6 +45,7 @@ enum ArchitectureCheck {
         try checkHistoryChanges(root, check)
         try checkInterruptedHistory(root, check)
         try await checkDisappearingSource(root, check)
+        try await CatalogChecks.run(root, check)
         let defaults = MemoryDefaults()
         let settingsFile = root.appending(path: "settings.json")
         let history = HistoryStore(file: settingsFile, defaults: defaults)
@@ -290,7 +291,7 @@ enum ArchitectureCheck {
 
         let song = track("library")
         let file = IndexedAudioFile(track: song, stamp: LibraryFileStamp(modifiedAt: .distantPast, size: 4096))
-        let issue = LibraryScanIssue(sourceID: nil, sourceName: nil, url: song.url, message: "Fixture")
+        let issue = LibraryScanIssue(sourceID: nil, url: song.url, message: "Fixture")
         let snapshot = LibraryIndexFile.Snapshot(
             version: 1, sources: [], files: [file], lastCompletedScan: .distantPast, issues: [issue]
         )

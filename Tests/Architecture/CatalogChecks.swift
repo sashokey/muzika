@@ -1,0 +1,238 @@
+import Foundation
+
+@MainActor
+enum CatalogChecks {
+    typealias Check = (Bool, String) -> Void
+
+    static func run(_ root: URL, _ check: Check) async throws {
+        var errors = LibraryReadErrors()
+        let folder = root.appending(path: "offline-a", directoryHint: .isDirectory)
+        let file = root.appending(path: "offline-b/song.flac")
+        errors.skipOffline(folder)
+        errors.skipOffline(file)
+        errors.skipOffline(folder)
+        check(errors.count == 2, "Offline items must be unique")
+        check(errors.isOffline(folder.appending(path: "album/song.flac").path) &&
+              errors.isOffline(file.path) && !errors.isOffline(root.appending(path: "offline-ab/song.flac").path),
+              "Offline matches must respect path boundaries")
+        try await failedMetadataRead(root, check)
+        try await renamedSource(root, check)
+        try await nestedRename(root, parentFirst: true, check)
+        try await nestedRename(root, parentFirst: false, check)
+        try await unchangedIndex(root, check)
+        try await cancelPausedScan(root, check)
+        try await concurrentRenewal(root, check)
+        try await temporaryArtwork(root, check)
+        try await retryLyrics(root, check)
+    }
+
+    private struct Fixture {
+        let directory: URL
+        let audio: URL
+        let index: URL
+        let original: Data
+        let library: LibraryStore
+        let state: AppState
+        let defaults = MemoryDefaults()
+        var playback: PlaybackController { state.playback }
+
+        @MainActor
+        init(_ root: URL, name: String) throws {
+            directory = root.appending(path: name, directoryHint: .isDirectory)
+            audio = directory.appending(path: "song.flac")
+            index = root.appending(path: "\(name).json")
+            let tests = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            original = try Data(contentsOf: tests.appending(path: "Playback/Fixtures/Excerpt.flac"))
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+            try original.write(to: audio)
+            library = LibraryStore(storageURL: index)
+            state = AppState(
+                library: library, history: HistoryStore(file: root.appending(path: "\(name)-plays.json"), defaults: defaults),
+                preferences: Preferences(defaults: defaults),
+                playback: PlaybackController(library: library, defaults: defaults, mode: .offline)
+            )
+        }
+    }
+
+    private static func failedMetadataRead(_ root: URL, _ check: Check) async throws {
+        let f = try Fixture(root, name: "unreadable")
+        await f.library.addSource(f.directory)
+        let song = f.library.tracks[0]
+        f.playback.addToQueue([song, song], next: false)
+        f.playback.seek(to: 1.5)
+        let order = f.playback.queue
+        try Data().write(to: f.audio, options: .atomic)
+        await f.library.rescan()
+        check(f.library.scanIssues.count == 1 && f.library.track(id: song.id) != nil,
+              "An existing track was discarded during an incomplete write")
+        try f.original.write(to: f.audio, options: .atomic)
+        await f.library.rescan()
+        let restored = PlaybackController(library: LibraryStore(storageURL: f.index), defaults: f.defaults, mode: .offline)
+        restored.restore()
+        check(restored.queue == order && restored.position == 1.5 && f.library.scanIssues.isEmpty,
+              "A temporary metadata failure lost occurrences, position or original import time")
+        try FileManager.default.moveItem(at: f.audio, to: root.appending(path: "removed.flac"))
+        await f.library.rescan()
+        check(f.playback.queue.isEmpty, "A removed file remained queued without a window")
+    }
+
+    private static func renamedSource(_ root: URL, _ check: Check) async throws {
+        let f = try Fixture(root, name: "before")
+        await f.library.addSource(f.directory)
+        let song = f.library.tracks[0]
+        let sourceID = f.library.sources[0].id
+        f.state.history.listened(song, seconds: 1)
+        f.state.history.flush()
+        f.playback.addToQueue([song], next: false)
+        f.playback.seek(to: 1)
+        let entry = f.playback.currentEntryID
+        let destination = root.appending(path: "after", directoryHint: .isDirectory)
+        try FileManager.default.moveItem(at: f.directory, to: destination)
+        await f.library.rescan(force: true)
+        let moved = destination.appending(path: "song.flac")
+        check(f.library.sources.first?.id == sourceID && f.library.track(id: song.id)?.url.path == moved.path,
+              "A renamed source changed track identity")
+        check(f.playback.currentEntryID == entry && f.playback.position == 1 && f.playback.current?.url.path == moved.path,
+              "Queue did not follow its source")
+        check(f.state.history.recent(in: f.library.sessionTracks).first?.url.path == moved.path,
+              "History lost its association after a source rename")
+        try FileManager.default.createDirectory(at: f.directory, withIntermediateDirectories: false)
+        try f.original.write(to: f.audio)
+        let temporary = await f.library.indexTemporary([f.audio])[0]
+        f.playback.addToQueue([temporary], next: false)
+        let queued = f.playback.queue.last?.id
+        await f.library.addSource(f.directory)
+        check(f.library.sessionTracks.count == 2 && f.playback.queue.last?.track.isTemporary == false,
+              "Promoting the temporary file at the old location created a duplicate")
+        let reopened = LibraryStore(storageURL: f.index)
+        let session = PlaybackController(library: reopened, defaults: f.defaults, mode: .offline)
+        session.restore()
+        check(session.queue.last?.id == queued && session.queue.last?.track.url.path == f.audio.path,
+              "The promoted occurrence was lost after relaunch")
+        let imported = await reopened.indexTemporary([f.audio, moved])
+        check(reopened.tracks.count == 2 && imported.count == 2 && imported.first?.id != song.id &&
+              imported.last?.id == song.id && imported.allSatisfy { !$0.isTemporary },
+              "Reusing the old path collided with the renamed track after reopening")
+        reopened.removeSource(reopened.sources[1])
+        check(reopened.tracks.count == 1 && reopened.tracks.first?.id == song.id,
+              "Removing the new folder deleted the old identity")
+    }
+
+    private static func nestedRename(_ root: URL, parentFirst: Bool, _ check: Check) async throws {
+        let f = try Fixture(root, name: "nested-\(parentFirst)")
+        let original = f.directory.appending(path: "old", directoryHint: .isDirectory)
+        let moved = f.directory.appending(path: "new", directoryHint: .isDirectory)
+        let file = original.appending(path: "child.flac")
+        let manager = FileManager.default
+        try manager.createDirectory(at: original, withIntermediateDirectories: false)
+        try f.original.write(to: file)
+        await f.library.addSources(parentFirst ? [f.directory, original] : [original, f.directory])
+        guard let child = f.library.tracks.first(where: { $0.url.path == file.path }) else {
+            throw CocoaError(.fileReadNoSuchFile)
+        }
+        f.playback.addToQueue([child], next: false)
+        try manager.moveItem(at: original, to: moved)
+        try manager.createDirectory(at: original, withIntermediateDirectories: false)
+        try f.original.write(to: file)
+        await f.library.rescan()
+        let expected = moved.appending(path: "child.flac").path
+        check(f.library.sources.contains { $0.url.path == moved.path }, "The test folder bookmark did not follow its target")
+        check(f.library.tracks.count == 3 && f.playback.current?.url.path == expected &&
+              f.library.track(id: child.id)?.url.path == expected, "A nested folder redirected the queue, parent first = \(parentFirst)")
+    }
+
+    private static func unchangedIndex(_ root: URL, _ check: Check) async throws {
+        let f = try Fixture(root, name: "unchanged")
+        await f.library.addSource(f.directory)
+        func inode() throws -> UInt64 {
+            let attributes = try FileManager.default.attributesOfItem(atPath: f.index.path)
+            guard let value = attributes[.systemFileNumber] as? NSNumber else { throw CocoaError(.fileReadUnknown) }
+            return value.uint64Value
+        }
+        let before = try inode()
+        let scan = f.library.lastCompletedScan
+        await f.library.cleanupMissingFiles()
+        let cleaned = try inode()
+        check(cleaned == before && scan == f.library.lastCompletedScan, "Empty cleanup replaced the index")
+        await f.library.rescan()
+        let rescanned = try inode()
+        let restored = LibraryStore(storageURL: f.index)
+        check(rescanned == cleaned && scan != restored.lastCompletedScan &&
+              restored.lastCompletedScan == f.library.lastCompletedScan,
+              "Unchanged rescan rewrote the catalog or failed to persist its timestamp")
+    }
+
+    private static func temporaryArtwork(_ root: URL, _ check: Check) async throws {
+        let f = try Fixture(root, name: "temporary")
+        let image = f.directory.appending(path: "cover.png")
+        let first = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAQAAAACCAIAAADwyuo0AAAAEElEQVR4nGMQCe2BIwZkDgBf4gepNINS1AAAAABJRU5ErkJggg==")!
+        let second = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAcAAAACCAIAAAAb/VE3AAAAEElEQVR4nGMQCe3BRAxYRQEgbw1naEWGzAAAAABJRU5ErkJggg==")!
+        try first.write(to: image)
+        let song = await f.library.indexTemporary([f.directory])[0]
+        let old = await BrowseArtwork.loadThumbnail(for: song, in: f.library, pixelSize: 88)
+        try second.write(to: image, options: .atomic)
+        let reopened = await f.library.indexTemporary([f.directory])[0]
+        let thumbnail = await BrowseArtwork.loadThumbnail(for: reopened, in: f.library, pixelSize: 88)
+        check(old?.width == 4 && thumbnail?.width == 7, "A reopened temporary track kept its old artwork")
+    }
+
+    private static func cancelPausedScan(_ root: URL, _ check: Check) async throws {
+        let f = try Fixture(root, name: "cancel")
+        await f.library.addSource(f.directory)
+        let last = f.library.lastCompletedScan
+        let another = f.directory.appending(path: "new.flac")
+        try f.original.write(to: another)
+        let scan = Task.immediate { @MainActor in await f.library.rescan() }
+        f.library.pauseScan()
+        check(f.library.isScanPaused && f.library.isScanning, "Pause must apply to the active scan")
+        f.library.cancelScan()
+        await scan.value
+        check(!f.library.isScanning && !f.library.isScanPaused && f.library.scanProgress == nil &&
+              f.library.tracks.count == 1 && f.library.lastCompletedScan == last, "Cancelled scan published a partial result")
+        await f.library.rescan()
+        check(f.library.tracks.count == 2, "A new scan was blocked by the previous cancellation")
+        f.library.clearIndex()
+        f.library.removeSource(f.library.sources[0])
+        f.library.flush()
+        let reopened = LibraryStore(storageURL: f.index)
+        check(reopened.sources.isEmpty && !reopened.hasIndexedTracks, "Pending writes restored removed tracks")
+    }
+
+    private static func concurrentRenewal(_ root: URL, _ check: Check) async throws {
+        let f = try Fixture(root, name: "renewal")
+        let writer = LibraryIndexWriter(url: f.index)
+        let scans = LibraryScanCoordinator()
+        let source = LibrarySource(url: f.directory)
+        var files: [AudioTrack.ID: IndexedAudioFile] = [:]
+        func save(_ catalog: [AudioTrack.ID: IndexedAudioFile]) -> Task<Result<UUID, Error>, Never> {
+            writer.enqueue(.init(sources: [source], files: catalog, completedAt: nil, issues: [], sidecars: nil),
+                           change: .catalog)
+        }
+        await scans.run([source], files: files, mode: .index) { report, _ in
+            let saving = save(report.files)
+            scans.afterPublication { _ = save(files) }
+            if case .success = await saving.value { files = report.files }
+        }
+        writer.flush()
+        let restored = LibraryStore(storageURL: f.index)
+        check(restored.tracks.first?.url.path == f.audio.path,
+              "Concurrent bookmark persistence overwrote the newly scanned files")
+    }
+
+    private static func retryLyrics(_ root: URL, _ check: Check) async throws {
+        let f = try Fixture(root, name: "retry-lyrics")
+        try Data("[00:00.00]First".utf8).write(to: f.directory.appending(path: "song.lrc"))
+        await f.library.addSource(f.directory)
+        let song = f.library.tracks[0]
+        var cache = BrowseLyricsIndex(revision: f.library.lyricsRevision)
+        let away = root.appending(path: "away.flac")
+        try FileManager.default.moveItem(at: f.audio, to: away)
+        _ = cache.add(await f.library.rawLyrics(for: song), for: song.id)
+        check(cache[song.id] == nil, "A transient error was cached as missing lyrics")
+        try FileManager.default.moveItem(at: away, to: f.audio)
+        await f.library.rescan()
+        cache.useRevision(f.library.lyricsRevision)
+        if cache[song.id] == nil { _ = cache.add(await f.library.rawLyrics(for: song), for: song.id) }
+        check(cache[song.id] == "first", "Search did not retry the recovered track")
+    }
+}

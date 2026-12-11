@@ -7,14 +7,15 @@ import Observation
 final class LibraryStore {
     private(set) var tracks: [AudioTrack] = []
     private(set) var sources: [LibrarySource] = []
-    private(set) var isScanning = false
-    private(set) var isScanPaused = false
-    private(set) var scanProgress: LibraryScanProgress?
+    private let scans = LibraryScanCoordinator()
+    var isScanning: Bool { scans.isScanning }
+    var isScanPaused: Bool { scans.isPaused }
+    var scanProgress: LibraryScanProgress? { scans.progress }
     private(set) var scanError: String?
     private(set) var scanIssues: [LibraryScanIssue] = []
     private(set) var lastCompletedScan: Date?
     private(set) var revision = 0
-    private(set) var catalogRevision = 0
+    @ObservationIgnored var onCatalogChange: (() -> Void)?
     private(set) var lyricsRevision = 0
     private(set) var temporaryError: String?
     let artworkCache = LibraryArtworkCache()
@@ -23,16 +24,10 @@ final class LibraryStore {
     var artworkCacheCount: Int { artworkCache.count }
     var artworkRevision: Int { artworkCache.revision }
 
-    @ObservationIgnored private let storageURL: URL
+    @ObservationIgnored private let writer: LibraryIndexWriter
     private var files: [String: IndexedAudioFile] = [:]
     private var temporaryFiles: [String: TemporaryAudioFile] = [:]
-    @ObservationIgnored private var scanGeneration = 0
-    @ObservationIgnored private var scanTask: Task<LibraryScanReport, Never>?
-    @ObservationIgnored private var scanControl: LibraryScanControl?
     @ObservationIgnored private var sourceWatcher: LibrarySourceWatcher?
-    @ObservationIgnored private var volumesGeneration = 0
-    @ObservationIgnored private var automaticScanTask: Task<Void, Never>?
-    @ObservationIgnored private var automaticScanPending = false
     @ObservationIgnored private var canWriteIndex = false
     @ObservationIgnored private var sidecars: LibrarySidecars?
 
@@ -55,7 +50,7 @@ final class LibraryStore {
     }
 
     init(storageURL: URL, watchSources: Bool = false) {
-        self.storageURL = storageURL
+        writer = LibraryIndexWriter(url: storageURL)
         restore()
         if watchSources { startWatchingSources() }
     }
@@ -84,7 +79,7 @@ final class LibraryStore {
         scanIssues.removeAll { $0.sourceID == source.id }
         sourceWatcher?.watch(sources)
         sidecars?.retain(where: containsRegisteredTrack)
-        publish(files.filter { containsRegisteredTrack($0.key) })
+        publish(files.filter { containsRegisteredTrack($0.value.track.url.path) })
         if sources.isEmpty {
             cancelScan()
             scanError = nil
@@ -100,114 +95,55 @@ final class LibraryStore {
         await runScan(mode: .cleanup)
     }
 
-    func pauseScan() {
-        guard let scanControl, isScanning else { return }
-        scanControl.pause()
-        isScanPaused = true
-    }
+    func pauseScan() { scans.pause() }
 
-    func resumeScan() {
-        scanControl?.resume()
-        isScanPaused = false
-    }
+    func resumeScan() { scans.resume() }
 
     func cancelScan() {
-        automaticScanTask?.cancel()
-        automaticScanTask = nil
-        automaticScanPending = false
-        stopScan()
-    }
-
-    private func stopScan() {
-        scanGeneration += 1
-        scanTask?.cancel()
-        scanTask = nil
-        resumeScan()
-        scanControl = nil
-        isScanning = false
-        scanProgress = nil
+        if scans.isSaving { persist() }
+        scans.cancel()
     }
 
     private func runScan(mode: LibraryScanMode, initialError: String? = nil) async {
-        guard canWriteIndex else { return }
-        stopScan()
+        guard canWriteIndex, !sources.isEmpty else { return }
+        if scans.isSaving { persist() }
         scanError = initialError
-        guard !sources.isEmpty else { return }
-        isScanning = true
-        let generation = scanGeneration
-        let startingVolumesGeneration = volumesGeneration
-        let registeredSources = sources
-        let previous = files
-        let control = LibraryScanControl()
-        scanControl = control
-        scanProgress = LibraryScanProgress(totalSources: registeredSources.count)
-        let onProgress: @Sendable (LibraryScanProgress) async -> Void = { [weak self] progress in
-            await self?.updateProgress(progress, generation: generation)
+        await scans.run(sources, files: files, mode: mode) { report, control in
+            await finishScan(report, mode: mode, control: control)
         }
-        let task = Task.detached(priority: .utility) {
-            await LibraryScanner.scan(registeredSources, reusing: previous, mode: mode, control: control, onProgress: onProgress)
-        }
-        scanTask = task
-        let report = await withTaskCancellationHandler {
-            await task.value
-        } onCancel: {
-            task.cancel()
-            control.resume()
-        }
-        guard generation == scanGeneration else { return }
-        let canPublish = await control.checkpoint()
-        guard generation == scanGeneration else { return }
-        guard canPublish else {
-            stopScan()
-            return
-        }
-        finishScan(report, mode: mode, startingVolumesGeneration: startingVolumesGeneration)
     }
 
-    private func finishScan(_ report: LibraryScanReport, mode: LibraryScanMode, startingVolumesGeneration: Int) {
-        defer { if automaticScanPending { scheduleAutomaticScan() } }
-        guard startingVolumesGeneration == volumesGeneration else {
-            stopScan()
-            return
-        }
+    private func finishScan(_ report: LibraryScanReport, mode: LibraryScanMode, control: LibraryScanControl) async {
         let currentIDs = Set(sources.map(\.id))
         let scannedSources = report.sources.filter { currentIDs.contains($0.id) }
-        let indexedFiles = report.files.filter { path, _ in
-            scannedSources.contains { $0.url.containsFile(atPath: path) }
+        let indexedFiles = scannedSources.count == report.sources.count ? report.files : report.files.filter { _, file in
+            scannedSources.contains { $0.url.containsFile(atPath: file.track.url.path) }
         }
         var scannedSidecars = report.sidecars
         if scannedSources.count != report.sources.count { scannedSidecars.retain(where: containsRegisteredTrack) }
         let issues = report.errors.issues.filter { $0.sourceID.map(currentIDs.contains) ?? true }
         let completedAt = mode == .cleanup ? lastCompletedScan : Date()
-        let snapshot = LibraryIndexFile.Snapshot(
-            version: 1, sources: scannedSources, files: Array(indexedFiles.values),
-            lastCompletedScan: completedAt, issues: issues, sidecars: scannedSidecars
-        )
+        let catalogChanged = sources != scannedSources || files != indexedFiles
+        let artworkChanged = !scannedSidecars.artwork.matches(sidecars?.artwork)
+        let lyricsChanged = !scannedSidecars.lyrics.matches(sidecars?.lyrics)
+        let needsSnapshot = catalogChanged || artworkChanged || lyricsChanged || issues != scanIssues
+        let change: LibraryIndexWriter.Change = needsSnapshot ? .catalog : (mode == .cleanup ? .none : .scanDate)
         if let summary = report.errors.summary { appendScanError(summary) }
-        guard persist(snapshot) else {
-            stopScan()
-            return
-        }
-        if sources != scannedSources || files != indexedFiles {
+        let contents = LibraryIndexWriter.Contents(sources: scannedSources, files: indexedFiles,
+                                                   completedAt: completedAt, issues: issues, sidecars: scannedSidecars)
+        let saved = await writer.enqueue(contents, change: change).value
+        guard scans.isCurrent(control), currentIDs == Set(sources.map(\.id)), acceptWrite(saved) else { return }
+        if catalogChanged {
             sources = scannedSources
             publish(indexedFiles)
         } else {
-            if mode == .force || !scannedSidecars.artwork.matches(sidecars?.artwork) { clearArtworkCache() }
-            if mode == .force || !scannedSidecars.lyrics.matches(sidecars?.lyrics) { lyricsRevision &+= 1 }
+            if mode == .force || artworkChanged { clearArtworkCache() }
+            if mode == .force || lyricsChanged { lyricsRevision &+= 1 }
         }
         sidecars = scannedSidecars
         scanIssues = issues
         lastCompletedScan = completedAt
-        isScanning = false
-        scanProgress = nil
-        scanTask = nil
-        scanControl = nil
         sourceWatcher?.watch(sources)
-    }
-
-    private func updateProgress(_ progress: LibraryScanProgress, generation: Int) {
-        guard generation == scanGeneration else { return }
-        scanProgress = progress
     }
 
     func clearIndex() {
@@ -228,6 +164,10 @@ final class LibraryStore {
         let (records, errors) = await LibraryScanner.scanTemporary(urls, permanent: files)
         guard !Task.isCancelled else { return [] }
         temporaryError = errors.summary
+        if records.contains(where: { temporaryFiles[$0.file.track.id] != nil }) {
+            clearArtworkCache()
+            lyricsRevision &+= 1
+        }
         return records.map { record in
             let id = record.file.track.id
             if let current = files[id] { return current.track }
@@ -239,6 +179,10 @@ final class LibraryStore {
             temporaryFiles[id] = TemporaryAudioFile(file: sessionFile, lease: record.lease)
             return track
         }
+    }
+
+    func fileStamp(for id: String) -> LibraryFileStamp? {
+        files[id]?.stamp ?? temporaryFiles[id]?.file.stamp
     }
 
     func track(id: String) -> AudioTrack? {
@@ -276,6 +220,11 @@ final class LibraryStore {
     }
 
     private func applySourceUpdates(_ updates: [LibraryFileAccess.SourceUpdate]) {
+        guard !updates.isEmpty else { return }
+        scans.afterPublication { [weak self] in self?.applyBookmarks(updates) }
+    }
+
+    private func applyBookmarks(_ updates: [LibraryFileAccess.SourceUpdate]) {
         var changed = false
         for update in updates {
             guard let index = sources.firstIndex(of: update.previous) else { continue }
@@ -296,10 +245,10 @@ final class LibraryStore {
         return try await LyricsLoader.load(audioURL: track.url, relatedFileAccess: track.isTemporary)
     }
 
-    func rawLyrics(for track: AudioTrack) async -> [String] {
-        guard let lease = access(track) else { return [] }
+    func rawLyrics(for track: AudioTrack) async -> [String]? {
+        guard let lease = access(track) else { return nil }
         defer { withExtendedLifetime(lease) {} }
-        return (try? await LyricsLoader.indexedText(audioURL: track.url, relatedFileAccess: track.isTemporary)) ?? []
+        return try? await LyricsLoader.indexedText(audioURL: track.url, relatedFileAccess: track.isTemporary)
     }
 
     private func containsRegisteredTrack(_ path: String) -> Bool {
@@ -307,14 +256,15 @@ final class LibraryStore {
     }
 
     private func publish(_ files: [String: IndexedAudioFile]) {
-        catalogRevision &+= 1
+        defer { onCatalogChange?() }
         lyricsRevision &+= 1
         clearArtworkCache()
         self.files = files
+        if !temporaryFiles.isEmpty { temporaryFiles = temporaryFiles.filter { files[$0.key] == nil } }
         let deepestFirst = sources.sorted { $0.url.path.count > $1.url.path.count }
-        let visible = Self.newestFirst(files.compactMap { id, file in
+        let visible = Self.newestFirst(files.values.compactMap { file in
             guard !MusicLibraryAccess.currentUser.contains(file.track.url) else { return nil }
-            let source = deepestFirst.first { $0.url.containsFile(atPath: id) }
+            let source = deepestFirst.first { $0.url.containsFile(atPath: file.track.url.path) }
             return source?.status == .ready ? file.track : nil
         })
         guard tracks != visible else { return }
@@ -331,13 +281,14 @@ final class LibraryStore {
 
     private func restore() {
         do {
-            switch try LibraryIndexFile.read(from: storageURL) {
+            switch try LibraryIndexFile.read(from: writer.url) {
             case .missing:
                 canWriteIndex = true
             case .unsupported(let version):
                 scanError = String(localized: "Unsupported library index version \(version).")
             case .snapshot(let snapshot, let requiresMigration):
                 canWriteIndex = true
+                if let revision = snapshot.revision { writer.restoreRevision(revision) }
                 sources = snapshot.sources
                 sidecars = snapshot.sidecars
                 lastCompletedScan = snapshot.lastCompletedScan
@@ -351,23 +302,25 @@ final class LibraryStore {
         }
     }
 
-    private func persist() {
-        let snapshot = LibraryIndexFile.Snapshot(
-            version: 1, sources: sources, files: Array(files.values),
-            lastCompletedScan: lastCompletedScan, issues: scanIssues, sidecars: sidecars
-        )
-        _ = persist(snapshot)
+    func flush() {
+        writer.flush()
     }
 
-    private func persist(_ snapshot: LibraryIndexFile.Snapshot) -> Bool {
-        guard canWriteIndex else { return false }
-        do {
-            try LibraryIndexFile.write(snapshot, to: storageURL)
-            return true
-        } catch {
-            appendScanError(String(localized: "Could not save the library index. \(error.localizedDescription)"))
-            return false
+    private func persist() {
+        guard canWriteIndex else { return }
+        let contents = LibraryIndexWriter.Contents(sources: sources, files: files, completedAt: lastCompletedScan,
+                                                   issues: scanIssues, sidecars: sidecars)
+        let saving = writer.enqueue(contents, change: .catalog)
+        Task { [weak self] in
+            let result = await saving.value
+            _ = self?.acceptWrite(result)
         }
+    }
+
+    private func acceptWrite(_ result: Result<UUID, Error>) -> Bool {
+        guard case .failure(let error) = result else { return true }
+        appendScanError(String(localized: "Could not save the library index. \(error.localizedDescription)"))
+        return false
     }
 
     private func appendScanError(_ message: String) {
@@ -379,7 +332,7 @@ final class LibraryStore {
             self?.scheduleAutomaticScan()
         } onVolumesChanged: { [weak self] in
             guard let self else { return }
-            self.volumesGeneration &+= 1
+            self.cancelScan()
             if self.checkUnavailableSources() { self.publish(self.files) }
             self.sourceWatcher?.watch(self.sources)
             self.scheduleAutomaticScan()
@@ -390,20 +343,7 @@ final class LibraryStore {
 
     private func scheduleAutomaticScan() {
         guard sourceWatcher != nil, !sources.isEmpty else { return }
-        automaticScanPending = true
-        automaticScanTask?.cancel()
-        automaticScanTask = Task { [weak self] in
-            do {
-                try await Task.sleep(for: .milliseconds(500))
-            } catch {
-                return
-            }
-            guard let self else { return }
-            self.automaticScanTask = nil
-            guard !self.isScanning, self.automaticScanPending else { return }
-            self.automaticScanPending = false
-            await self.runScan(mode: .index)
-        }
+        scans.schedule { [weak self] in await self?.rescan() }
     }
 
     private func checkUnavailableSources() -> Bool {

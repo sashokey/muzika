@@ -34,6 +34,7 @@ nonisolated struct LibraryFileAccess {
         for previous in sources where previous.url.containsFile(atPath: path) {
             var source = previous
             let lease = source.open()
+            guard source.url.path == previous.url.path else { continue }
             if source != previous { updates.append((previous, source)) }
             if let lease, FileManager.default.isReadableFile(atPath: path), !track.url.needsDownload {
                 return (lease, updates)

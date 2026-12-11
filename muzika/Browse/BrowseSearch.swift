@@ -38,7 +38,8 @@ struct BrowseLyricsIndex {
 
     subscript(id: String) -> String? { data[id] }
 
-    mutating func add(_ lines: [String], for id: String) -> String {
+    mutating func add(_ lines: [String]?, for id: String) -> String {
+        guard let lines else { return "" }
         let text = BrowseSearch.folded(lines.joined(separator: "\n"))
         data[id] = text
         return text

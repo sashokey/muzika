@@ -38,9 +38,10 @@ enum LibraryChecks {
             _ = try await cancelled.value
             ArchitectureCheck.require(false, "A cancelled lookup stops before reading an unavailable track")
         } catch is CancellationError {}
-        let before = store.catalogRevision
+        var notified = false
+        store.onCatalogChange = { notified = true }
         store.removeSource(source)
-        ArchitectureCheck.require(store.track(id: song.id) == nil && before != store.catalogRevision,
+        ArchitectureCheck.require(store.track(id: song.id) == nil && notified,
                                   "Removing an offline source still notifies queue reconciliation")
     }
 

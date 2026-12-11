@@ -70,9 +70,6 @@ struct MainWindow: View {
         .onDrop(of: [.fileURL], isTargeted: $showDrop, perform: receive)
         .task { state.start() }
         .task(id: scanSchedule) { await state.runScheduledScans(scanSchedule) }
-        .onChange(of: state.library.catalogRevision) { _, _ in
-            state.playback.reconcileLibrary()
-        }
         .onAppear { installKeyboard() }
         .onDisappear {
             if let shortcutMonitor { NSEvent.removeMonitor(shortcutMonitor) }

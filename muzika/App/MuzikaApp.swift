@@ -34,6 +34,7 @@ private final class AudioFileOpenDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         state?.playback.flush()
         state?.history.flush()
+        state?.library.flush()
     }
 
     func attach(_ state: AppState) {
