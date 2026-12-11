@@ -20,7 +20,59 @@ enum ArchitectureCheck {
         try await checkHomeRepeatEarlyWake()
         try checkHomeRepeatDurationTie()
         checkArtistsArrangement()
+        try await checkReviewRegressions()
         print("Architecture checks passed")
+    }
+
+    @MainActor
+    private static func checkReviewRegressions() async throws {
+        let root = URL(filePath: CommandLine.arguments[1], directoryHint: .isDirectory).resolvingSymlinksInPath()
+        var failures: [String] = []
+        func check(_ value: Bool, _ message: String) {
+            if !value { failures.append(message) }
+        }
+        try checkDisconnectedQueue(root, check)
+        if !failures.isEmpty {
+            FileHandle.standardError.write(Data((failures.joined(separator: "\n") + "\n").utf8))
+            exit(1)
+        }
+    }
+
+    @MainActor
+    private static func checkDisconnectedQueue(_ root: URL, _ check: (Bool, String) -> Void) throws {
+        let local = root.appending(path: "local", directoryHint: .isDirectory)
+        let other = root.appending(path: "external", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: local, withIntermediateDirectories: false)
+        let offline = track("other", in: other)
+        let present = track("local", in: local)
+        try Data().write(to: present.url)
+        let url = root.appending(path: "disconnected-queue.json")
+        let indexed = [offline, present].map { IndexedAudioFile(track: $0, stamp: nil, metadataVersion: 1) }
+        try LibraryIndexFile.write(.init(version: 1, sources: [LibrarySource(url: local), LibrarySource(url: other)],
+                                         files: indexed, lastCompletedScan: .now, issues: []), to: url)
+        let defaults = MemoryDefaults()
+        let library = LibraryStore(storageURL: url)
+        let initial = PlaybackController(library: library, defaults: defaults, mode: .offline)
+        initial.addToQueue([offline, present, offline], next: false)
+        let order = initial.queue
+        initial.seek(to: 5)
+        initial.flush()
+        let detached = PlaybackController(library: library, defaults: defaults, mode: .offline)
+        detached.restore()
+        detached.reconcileLibrary()
+        detached.flush()
+        check(detached.queue == order && detached.position == 5,
+              "Temporary disconnection discarded queued occurrences or the resume position")
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: false)
+        try Data().write(to: offline.url)
+        let reconnected = PlaybackController(library: LibraryStore(storageURL: url), defaults: defaults, mode: .offline)
+        reconnected.restore()
+        check(reconnected.queue == order && reconnected.currentEntryID == order.first?.id && reconnected.position == 5,
+              "Reconnection did not recover the selected occurrence")
+        reconnected.remove(order[2])
+        let edited = PlaybackController(library: library, defaults: defaults, mode: .offline)
+        edited.restore()
+        check(edited.queue == Array(order.prefix(2)), "Explicit removal was lost")
     }
 
     private static func checkQueue() throws {

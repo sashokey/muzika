@@ -30,7 +30,7 @@ final class PlaybackController {
     private(set) var current: AudioTrack?
     var queue: [QueueEntry] { queueState.entries }
     private var queueState = PlaybackQueue() {
-        didSet { savedSession = nil }
+        didSet { sessions.invalidate() }
     }
     private(set) var currentEntryID: UUID?
     private(set) var position = 0.0
@@ -62,7 +62,7 @@ final class PlaybackController {
     @ObservationIgnored private var endedOccurrence = false
     @ObservationIgnored private var pendingListen = 0.0
     @ObservationIgnored private var lastAutosave = ContinuousClock.now
-    @ObservationIgnored private var savedSession: (revision: UUID, entry: UUID, focus: UUID?)?
+    @ObservationIgnored private let sessions: PlaybackSessionStore
     @ObservationIgnored private var spectrumClients: Set<UUID> = []
     @ObservationIgnored private var audioInfoSpectrumClients: Set<UUID> = []
     @ObservationIgnored private var didDismiss = false
@@ -72,16 +72,6 @@ final class PlaybackController {
         "AAC", "AIF", "AIFC", "AIFF", "ALAC", "CAF", "FLAC", "MP3", "PCM", "WAV", "WAVE",
     ]
     private static let settingsKey = "muzika.playback.settings.v1"
-    private static let sessionKey = "muzika.playback.session.v1"
-    private static let checkpointKey = "muzika.playback.checkpoint.v1"
-
-    private struct Checkpoint: Codable {
-        let revision: UUID
-        let current: UUID
-        let position: Double
-        let ended: Bool
-    }
-
     private struct Settings: Codable {
         let volume: Double
         let shuffle: Bool
@@ -95,6 +85,7 @@ final class PlaybackController {
     init(library: LibraryStore, defaults: UserDefaults = .standard, mode: PCMPlayback.Mode = .realtime) {
         self.library = library
         self.defaults = defaults
+        sessions = PlaybackSessionStore(defaults: defaults)
         self.mode = mode
         if let data = defaults.data(forKey: Self.settingsKey),
            let settings = try? JSONDecoder().decode(Settings.self, from: data) {
@@ -315,17 +306,7 @@ final class PlaybackController {
     }
 
     func restore() {
-        guard queue.isEmpty, let data = defaults.data(forKey: Self.sessionKey),
-              var session = try? JSONDecoder().decode(PlaybackQueue.Session.self, from: data) else { return }
-        if let revision = session.revision, let data = defaults.data(forKey: Self.checkpointKey),
-           let checkpoint = try? JSONDecoder().decode(Checkpoint.self, from: data),
-           checkpoint.revision == revision, session.entries.contains(where: { $0.id == checkpoint.current }) {
-            session.current = checkpoint.current
-            session.position = checkpoint.position
-            session.ended = checkpoint.ended
-        }
-        let tracks = accessibleTracks(for: Set(session.entries.map(\.trackID)))
-        guard let restored = PlaybackQueue.restore(session, using: tracks) else { return }
+        guard queue.isEmpty, let restored = sessions.restore(using: library) else { return }
         queueState = restored.queue
         load(restored.entry, at: restored.position, start: false, ended: restored.ended)
     }
@@ -333,14 +314,21 @@ final class PlaybackController {
     func reconcileLibrary() {
         guard !queue.isEmpty else { return }
         let oldQueue = queue
-        let tracks = accessibleTracks(
-            for: Set(oldQueue.map(\.track.id)),
-            including: oldQueue.map(\.track).filter(\.isTemporary)
-        )
-        let available = oldQueue.compactMap { entry in
-            tracks[entry.track.id].map { QueueEntry(id: entry.id, track: $0) }
+        let available = oldQueue.compactMap { entry -> QueueEntry? in
+            if let track = library.track(id: entry.track.id) {
+                return QueueEntry(id: entry.id, track: track)
+            }
+            return entry.track.isTemporary ? entry : nil
         }
-        guard available != oldQueue else { return }
+        if let current, !current.isTemporary, library.track(id: current.id) != nil,
+           library.availableTrack(id: current.id) == nil {
+            pause()
+            transport?.reset()
+        }
+        guard available != oldQueue else {
+            transport?.refreshSuccessor()
+            return
+        }
 
         let byID = Dictionary(available.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let pausedForRemoval = currentEntryID.map { byID[$0] == nil } ?? false
@@ -363,17 +351,6 @@ final class PlaybackController {
         } else {
             flushHistory()
             clear()
-        }
-    }
-
-    private func accessibleTracks(for ids: Set<String>, including temporary: [AudioTrack] = []) -> [String: AudioTrack] {
-        var candidates = Dictionary(temporary.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        for track in library.tracks where ids.contains(track.id) && !track.isTemporary {
-            candidates[track.id] = track
-        }
-        return candidates.filter { _, track in
-            guard let lease = library.access(track) else { return false }
-            return withExtendedLifetime(lease) { FileManager.default.isReadableFile(atPath: track.url.path) }
         }
     }
 
@@ -467,7 +444,7 @@ final class PlaybackController {
         playing = false
         playbackError = nil
         didDismiss = false
-        clearSavedSession()
+        sessions.clear()
         notifyNowPlaying()
     }
 
@@ -654,42 +631,7 @@ final class PlaybackController {
     }
 
     private func saveSession() {
-        guard let currentEntryID else { return }
-        if var savedSession {
-            if savedSession.entry != currentEntryID {
-                savedSession.entry = currentEntryID
-                savedSession.focus = queueState.savedFocus(for: currentEntryID)
-                self.savedSession = savedSession
-            }
-            guard let focus = savedSession.focus else { return }
-            let checkpoint = Checkpoint(
-                revision: savedSession.revision, current: focus,
-                position: focus == currentEntryID ? livePosition : 0,
-                ended: focus == currentEntryID && endedOccurrence
-            )
-            if let data = try? JSONEncoder().encode(checkpoint) {
-                defaults.set(data, forKey: Self.checkpointKey)
-            }
-            return
-        }
-
-        let revision = UUID()
-        guard var session = queueState.session(current: currentEntryID, position: { livePosition }, ended: endedOccurrence) else {
-            clearSavedSession()
-            savedSession = (revision, currentEntryID, nil)
-            return
-        }
-        session.revision = revision
-        guard let data = try? JSONEncoder().encode(session) else { return }
-        defaults.set(data, forKey: Self.sessionKey)
-        defaults.set(nil, forKey: Self.checkpointKey)
-        savedSession = (revision, currentEntryID, session.current)
-    }
-
-    private func clearSavedSession() {
-        defaults.set(nil, forKey: Self.sessionKey)
-        defaults.set(nil, forKey: Self.checkpointKey)
-        savedSession = nil
+        sessions.save(queueState, currentEntryID: currentEntryID, ended: endedOccurrence) { livePosition }
     }
 
     private func saveSettings() {
