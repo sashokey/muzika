@@ -13,6 +13,7 @@ enum NativeActionsCheck {
         defer { window.contentView = nil }
         host.layoutSubtreeIfNeeded()
         guard !window.isVisible, !window.isKeyWindow else { throw Failure.unexpectedWindow }
+        try checkKeyboard()
         try checkRecycling()
         let library = LibraryStore(storageURL: root.appending(path: "card.json"))
         let playback = PlaybackController(library: library, defaults: MemoryDefaults(), mode: .offline)
@@ -35,6 +36,22 @@ enum NativeActionsCheck {
         menu.performActionForItem(at: 1)
         guard playback.queue.map(\.track) == [first, middle, last, middle] else { throw Failure.append }
         guard window.titlebarAppearsTransparent else { throw Failure.opaqueTitlebar }
+    }
+
+    private static func checkKeyboard() throws {
+        guard AppShortcut.local(keyCode: 103, flags: [.function, .capsLock]) == .fullscreen,
+              AppShortcut.local(keyCode: 103, flags: []) == .fullscreen,
+              AppShortcut.local(keyCode: 49, flags: .capsLock) == .playPause,
+              AppShortcut.local(keyCode: 53, flags: .capsLock) == .dismiss,
+              AppShortcut.local(keyCode: 49, flags: .function) == nil,
+              AppShortcut.local(keyCode: 49, flags: .command) == nil,
+              AppShortcut.local(keyCode: 103, flags: [.function, .shift]) == nil,
+              AppShortcut.local(keyCode: 53, flags: .option) == nil,
+              AppShortcut.local(keyCode: 49, flags: .control) == nil,
+              AppShortcut.local(keyCode: 51, flags: []) == nil,
+              AppShortcut.fullscreen.hint == "⌃⌘F · F11", AppShortcut.folder.hint == "⇧⌘O",
+              AppShortcut.previous.hint == "⌘←", AppShortcut.allCases.allSatisfy({ !$0.hint.isEmpty })
+        else { throw Failure.keyboard }
     }
 
     private static func checkRecycling() throws {
@@ -63,6 +80,6 @@ enum NativeActionsCheck {
     }
 
     private enum Failure: Error {
-        case unexpectedWindow, opaqueTitlebar, menu, playNext, append, reuse, release
+        case unexpectedWindow, opaqueTitlebar, menu, playNext, append, reuse, release, keyboard
     }
 }

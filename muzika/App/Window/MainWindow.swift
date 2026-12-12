@@ -104,24 +104,17 @@ struct MainWindow: View {
         guard shortcutMonitor == nil else { return }
         shortcutMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak state] event in
             guard let state, event.window == NSApp.keyWindow, let window = event.window,
-                  window.attachedSheet == nil, event.modifierFlags.intersection(.deviceIndependentFlagsMask).isEmpty
+                  window.attachedSheet == nil,
+                  let shortcut = AppShortcut.local(keyCode: event.keyCode, flags: event.modifierFlags),
+                  shortcut.enabled(in: state)
             else { return event }
-            if event.keyCode == 103 {
-                AppShortcut.fullscreen.perform(in: state)
-                return nil
+            if shortcut != .fullscreen, window.firstResponder is NSTextView { return event }
+            if shortcut == .playPause {
+                if NSApp.isFullKeyboardAccessEnabled || window.firstResponder is NSControl { return event }
+                if event.isARepeat { return nil }
             }
-            if event.keyCode == 49, !NSApp.isFullKeyboardAccessEnabled,
-               !(window.firstResponder is NSTextView), !(window.firstResponder is NSControl),
-               AppShortcut.playPause.enabled(in: state) {
-                if !event.isARepeat { AppShortcut.playPause.perform(in: state) }
-                return nil
-            }
-            if event.keyCode == 53, AppShortcut.dismiss.enabled(in: state),
-               !(window.firstResponder is NSTextView) {
-                AppShortcut.dismiss.perform(in: state)
-                return nil
-            }
-            return event
+            shortcut.perform(in: state)
+            return nil
         }
     }
 

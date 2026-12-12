@@ -60,6 +60,17 @@ enum AppShortcut: CaseIterable, Identifiable {
         }
     }
 
+    static func local(keyCode: UInt16, flags: NSEvent.ModifierFlags) -> AppShortcut? {
+        let allowed: NSEvent.ModifierFlags = keyCode == 103 ? [.capsLock, .function] : .capsLock
+        guard flags.intersection(.deviceIndependentFlagsMask).isSubset(of: allowed) else { return nil }
+        switch keyCode {
+        case 103: return .fullscreen
+        case 49: return .playPause
+        case 53: return .dismiss
+        default: return nil
+        }
+    }
+
     var key: KeyEquivalent? {
         switch self {
         case .files, .folder: "o"
@@ -83,29 +94,24 @@ enum AppShortcut: CaseIterable, Identifiable {
     var modifiers: EventModifiers {
         switch self {
         case .folder, .lyrics, .queue: [.command, .shift]
-        case .fullscreen: [.command, .control]
         default: .command
         }
     }
 
     var hint: String {
-        switch self {
-        case .playPause: return String(localized: "Space")
-        case .dismiss: return "⎋"
-        case .fullscreen: return "⌃⌘F · F11"
-        case .settings: return "⌘, · ⌘4"
-        default:
-            let prefixes = (modifiers.contains(.control) ? "⌃" : "") + (modifiers.contains(.shift) ? "⇧" : "") + "⌘"
-            let symbol: String = switch key {
-            case .leftArrow: "←"
-            case .rightArrow: "→"
-            case .upArrow: "↑"
-            case .downArrow: "↓"
-            case let value?: String(value.character).uppercased()
-            case nil: ""
-            }
-            return prefixes + symbol
+        if self == .settings { return "⌘, · ⌘4" }
+        guard let key else {
+            if self == .playPause { return String(localized: "Space") }
+            return self == .dismiss ? "⎋" : "⌃⌘F · F11"
         }
+        let symbol: String = switch key {
+        case .leftArrow: "←"
+        case .rightArrow: "→"
+        case .upArrow: "↑"
+        case .downArrow: "↓"
+        default: String(key.character).uppercased()
+        }
+        return (modifiers.contains(.shift) ? "⇧⌘" : "⌘") + symbol
     }
 
     @MainActor
