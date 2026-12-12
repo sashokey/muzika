@@ -67,6 +67,10 @@ enum CatalogChecks {
         await f.library.rescan()
         check(f.library.scanIssues.count == 1 && f.library.track(id: song.id) != nil,
               "An existing track was discarded during an incomplete write")
+        let issues = f.library.scanIssues
+        await f.library.cleanupMissingFiles()
+        check(f.library.scanIssues == issues && LibraryStore(storageURL: f.index).scanIssues == issues,
+              "Cleanup erased a metadata failure without rereading the file")
         try f.original.write(to: f.audio, options: .atomic)
         await f.library.rescan()
         let restored = PlaybackController(library: LibraryStore(storageURL: f.index), defaults: f.defaults, mode: .offline)
@@ -76,6 +80,12 @@ enum CatalogChecks {
         try FileManager.default.moveItem(at: f.audio, to: root.appending(path: "removed.flac"))
         await f.library.rescan()
         check(f.playback.queue.isEmpty, "A removed file remained queued without a window")
+        try Data().write(to: f.audio)
+        await f.library.rescan()
+        check(f.library.scanIssues.count == 1, "Missing initial read error")
+        try FileManager.default.moveItem(at: f.audio, to: root.appending(path: "absent.flac"))
+        await f.library.cleanupMissingFiles()
+        check(f.library.scanIssues.isEmpty, "Cleanup retained a removed file issue")
     }
 
     private static func openReplacement(_ root: URL, _ check: Check) async throws {

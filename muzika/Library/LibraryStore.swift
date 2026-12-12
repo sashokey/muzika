@@ -109,7 +109,8 @@ final class LibraryStore {
         guard canWriteIndex, !sources.isEmpty else { return }
         if scans.isSaving { persist() }
         scanError = initialError
-        await scans.run(sources, files: files, aliases: aliases, mode: mode) { report, control in
+        let priorIssues = mode == .cleanup ? scanIssues : []
+        await scans.run(sources, files: files, aliases: aliases, priorIssues: priorIssues, mode: mode) { report, control in
             await finishScan(report, mode: mode, control: control)
         }
     }

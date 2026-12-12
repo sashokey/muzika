@@ -255,6 +255,7 @@ nonisolated enum LibraryScanner {
         _ sources: [LibrarySource],
         reusing previous: [String: IndexedAudioFile],
         aliases: [String: AudioTrack.ID] = [:],
+        priorIssues: [LibraryScanIssue] = [],
         mode: LibraryScanMode = .index,
         musicAccess: MusicLibraryAccess = .currentUser,
         control: LibraryScanControl = LibraryScanControl(),
@@ -264,6 +265,7 @@ nonisolated enum LibraryScanner {
         let opened = sources.map { OpenedSource($0, access: musicAccess) }
         let catalog = ScannedFiles(previous, aliases: aliases, sources: opened)
         report.aliases = catalog.identity.aliases
+        let unresolved = Dictionary(grouping: priorIssues, by: { $0.url.path })
         var seenPaths: Set<String> = []
         var readableRoots: [URL] = []
         var protectedRoots: [URL] = []
@@ -300,6 +302,9 @@ nonisolated enum LibraryScanner {
                     if id != path { report.aliases[path] = id }
                     if mode == .cleanup {
                         report.files[id] = prior
+                        for issue in unresolved[path] ?? [] {
+                            report.errors.add(candidate.url, issue.message)
+                        }
                     } else {
                         do {
                             report.files[id] = try await indexed(
