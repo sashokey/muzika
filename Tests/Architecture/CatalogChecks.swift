@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 
 @MainActor
 enum CatalogChecks {
@@ -19,6 +20,12 @@ enum CatalogChecks {
         try await reusedLocation(root, check)
         try await openReplacement(root, check)
         try await openDuringCleanup(root, check)
+        try await openMovedFileDuringCleanup(root, cancel: false, check)
+        try await openMovedFileDuringCleanup(root, cancel: true, check)
+        try await replaceAfterMoveBeforeCleanup(root, check)
+        try await undoMoveDuringCleanup(root, check)
+        try await moveAfterClearingIndex(root, check)
+        try await reopenUnavailableSource(root, check)
         try await reuseBeforeScan(root, check)
         try await cleanupMovedIssue(root, check)
         try await renamedSource(root, check)
@@ -137,6 +144,148 @@ enum CatalogChecks {
         check(opened.first?.duration == 12 && f.library.tracks.first?.duration == 12 &&
               LibraryStore(storageURL: f.index).tracks.first?.duration == 12,
               "Concurrent cleanup reverted an explicitly refreshed file")
+    }
+
+    private static func openMovedFileDuringCleanup(_ root: URL, cancel: Bool, _ check: Check) async throws {
+        let f = try Fixture(root, name: "moving-\(cancel)")
+        let sibling = f.directory.appending(path: "second.flac")
+        try f.original.write(to: sibling)
+        await f.library.addSource(f.directory)
+        let first = try readTrack(at: f.audio, from: f.library)
+        let second = try readTrack(at: sibling, from: f.library)
+        f.playback.addToQueue([first, second], next: false)
+        f.playback.seek(to: 1.5)
+        let occurrence = f.playback.currentEntryID
+        let cleanup = Task.immediate { @MainActor in await f.library.cleanupMissingFiles() }
+        f.library.pauseScan()
+        let moved = root.appending(path: "moved-\(cancel)", directoryHint: .isDirectory)
+        let target = moved.appending(path: "song.flac")
+        let tests = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        try FileManager.default.moveItem(at: f.directory, to: moved)
+        try FileManager.default.createDirectory(at: f.directory, withIntermediateDirectories: false)
+        try FileManager.default.copyItem(at: tests.appending(path: "Playback/Fixtures/Full.flac"), to: f.audio)
+        check(f.library.access(first) == nil, "The moved bookmark fell back to an unrelated readable file")
+        let opened = await f.library.indexTemporary([target, f.audio])
+        check(f.library.access(first) == nil, "The old snapshot still authorized the reused path")
+        check(opened.last.flatMap { f.library.access($0) } != nil, "The separately opened replacement lost access")
+        check(f.library.isScanPaused && f.library.sources.first?.url.path == moved.path,
+              "Explicit open must relocate the source without ending the pause")
+        check(opened.count == 2 && opened.first?.id == first.id && opened.first?.url.path == target.path &&
+              opened.last?.id != first.id && opened.last?.duration == 12 && opened.last?.isTemporary == true,
+              "Opening the destination returned the file at the reused old path")
+        check(f.playback.currentEntryID == occurrence && f.playback.position == 1.5 &&
+              f.playback.current?.url.path == target.path && f.playback.queue.last?.track.url.path == moved.appending(path: "second.flac").path,
+              "The paused queue kept stale source URLs or lost its position")
+        if let selected = opened.first, let lease = f.library.access(selected) {
+            defer { withExtendedLifetime(lease) {} }
+            let actual = try await AudioFileMetadata.read(selected.url, addedAt: .now, isTemporary: false)
+            check(actual.duration == 3, "The selected URL read \(actual.duration) seconds instead of 3")
+        } else {
+            check(false, "The moved destination could not be opened")
+        }
+        if cancel { f.library.cancelScan() } else { f.library.resumeScan() }
+        await cleanup.value
+        f.library.flush()
+        let restored = LibraryStore(storageURL: f.index)
+        check(restored.track(id: first.id)?.url.path == target.path &&
+              restored.track(id: second.id)?.url.path == moved.appending(path: "second.flac").path &&
+              restored.tracks.count == 2, "Cleanup or restart reverted the relocation, cancel = \(cancel)")
+    }
+
+    private static func replaceAfterMoveBeforeCleanup(_ root: URL, _ check: Check) async throws {
+        let f = try Fixture(root, name: "already-moved")
+        await f.library.addSource(f.directory)
+        let track = try readTrack(at: f.audio, from: f.library)
+        let moved = root.appending(path: "destination-before-cleanup", directoryHint: .isDirectory)
+        try FileManager.default.moveItem(at: f.directory, to: moved)
+        let cleanup = Task.immediate { @MainActor in await f.library.cleanupMissingFiles() }
+        f.library.pauseScan()
+        let target = moved.appending(path: "song.flac")
+        let tests = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        try Data(contentsOf: tests.appending(path: "Playback/Fixtures/Full.flac")).write(to: target, options: .atomic)
+        let opened = await f.library.indexTemporary([target])
+        f.library.resumeScan()
+        await cleanup.value
+        f.library.flush()
+        let read = LibraryStore(storageURL: f.index)
+        check(opened.first?.id == track.id && opened.first?.duration == 12 && read.track(id: track.id)?.duration == 12,
+              "Cleanup restored the old duration when the source moved before cleanup")
+    }
+
+    private static func undoMoveDuringCleanup(_ root: URL, _ check: Check) async throws {
+        let f = try Fixture(root, name: "undo-move")
+        await f.library.addSource(f.directory)
+        let original = try readTrack(at: f.audio, from: f.library)
+        let away = root.appending(path: "undo-away", directoryHint: .isDirectory)
+        let moved = away.appending(path: "song.flac")
+        let tests = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        let full = try Data(contentsOf: tests.appending(path: "Playback/Fixtures/Full.flac"))
+        let cleanup = Task.immediate { @MainActor in await f.library.cleanupMissingFiles() }
+        let library = f.library
+        withObservationTracking {
+            _ = library.scanProgress
+        } onChange: {
+            MainActor.assumeIsolated { library.pauseScan() }
+        }
+        while library.isScanning && !library.isScanPaused { await Task.yield() }
+        guard library.isScanPaused, library.scanProgress?.currentSourceName == f.directory.lastPathComponent else {
+            check(false, "Cleanup did not pause after resolving the original folder")
+            library.cancelScan()
+            await cleanup.value
+            return
+        }
+        try FileManager.default.moveItem(at: f.directory, to: away)
+        try full.write(to: moved, options: .atomic)
+        let first = await f.library.indexTemporary([moved])
+        try FileManager.default.moveItem(at: away, to: f.directory)
+        let returned = await f.library.indexTemporary([f.audio])
+        f.library.resumeScan()
+        await cleanup.value
+        f.library.flush()
+        let restored = LibraryStore(storageURL: f.index)
+        check(first.first?.duration == 12 && returned.first?.url.path == f.audio.path &&
+              restored.availableTrack(id: original.id)?.url.path == f.audio.path &&
+              restored.track(id: original.id)?.duration == 12, "A pending update points to an undone folder move")
+    }
+
+    private static func moveAfterClearingIndex(_ root: URL, _ check: Check) async throws {
+        let f = try Fixture(root, name: "move-twice")
+        await f.library.addSource(f.directory)
+        let original = try readTrack(at: f.audio, from: f.library)
+        let middle = root.appending(path: "middle", directoryHint: .isDirectory)
+        let last = root.appending(path: "destination-after-clear", directoryHint: .isDirectory)
+        try FileManager.default.moveItem(at: f.directory, to: middle)
+        await f.library.rescan()
+        f.library.clearIndex()
+        try FileManager.default.moveItem(at: middle, to: last)
+        try FileManager.default.createDirectory(at: middle, withIntermediateDirectories: false)
+        let reused = middle.appending(path: "song.flac")
+        try f.original.write(to: reused)
+        let opened = await f.library.indexTemporary([last.appending(path: "song.flac"), reused])
+        await f.library.rescan()
+        check(opened.count == 2 && opened.first?.id == original.id && opened.last?.id != original.id &&
+              f.library.tracks.first?.id == original.id, "An alias followed the reused path after clearing the index")
+    }
+
+    private static func reopenUnavailableSource(_ root: URL, _ check: Check) async throws {
+        let f = try Fixture(root, name: "unavailable-move")
+        await f.library.addSource(f.directory)
+        let track = try readTrack(at: f.audio, from: f.library)
+        let destination = root.appending(path: "available-again", directoryHint: .isDirectory)
+        try FileManager.default.moveItem(at: f.directory, to: destination)
+        let reopened = LibraryStore(storageURL: f.index)
+        let target = destination.appending(path: "song.flac")
+        let opened = await reopened.indexTemporary([target])
+        check(opened.first?.id == track.id && reopened.sources.first?.status == .ready &&
+              reopened.availableTrack(id: track.id)?.url.path == target.path,
+              "A source moved between launches stayed unavailable after explicit open")
+    }
+
+    private static func readTrack(at url: URL, from library: LibraryStore) throws -> AudioTrack {
+        guard let track = library.tracks.first(where: { $0.url.path == url.path }) else {
+            throw CocoaError(.fileReadNoSuchFile)
+        }
+        return track
     }
 
     private static func openReplacement(_ root: URL, _ check: Check) async throws {

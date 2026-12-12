@@ -31,10 +31,16 @@ nonisolated struct LibraryFileAccess {
         guard MusicLibraryAccess.currentUser.permittedURL(track.url) != nil else { return (nil, []) }
         let path = track.url.path
         var updates: [SourceUpdate] = []
-        for previous in sources where previous.url.containsFile(atPath: path) {
+        let candidates = sources.count > 1
+            ? sources.filter { $0.url.containsFile(atPath: path) }.sorted { $0.url.path.count > $1.url.path.count }
+            : sources
+        for previous in candidates where previous.url.containsFile(atPath: path) {
             var source = previous
             let lease = source.open()
-            guard source.url.path == previous.url.path else { continue }
+            guard source.url.path == previous.url.path else {
+                if temporaryLease == nil { return (nil, updates) }
+                continue
+            }
             if source != previous { updates.append((previous, source)) }
             if let lease, FileManager.default.isReadableFile(atPath: path), !track.url.needsDownload {
                 return (lease, updates)

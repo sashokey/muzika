@@ -18,6 +18,10 @@ nonisolated struct IndexedAudioFile: Codable, Equatable, Sendable {
     let track: AudioTrack
     let stamp: LibraryFileStamp?
     var metadataVersion: Int? = nil
+
+    func relocated(to url: URL) -> Self {
+        Self(track: track.identified(as: track.id, at: url), stamp: stamp, metadataVersion: metadataVersion)
+    }
 }
 
 nonisolated struct LibrarySidecars: Codable, Sendable {
@@ -68,6 +72,36 @@ nonisolated struct LibraryScanReport: Sendable {
     var files: [String: IndexedAudioFile] = [:]
     var sidecars = LibrarySidecars()
     var errors = LibraryReadErrors()
+
+    mutating func preserveRelocations(_ moved: Set<UUID>, sources current: [LibrarySource],
+                                      files existing: [String: IndexedAudioFile], aliases known: [String: String],
+                                      issues: [LibraryScanIssue]) {
+        guard !moved.isEmpty else { return }
+        var roots: [URL] = []
+        for index in sources.indices where moved.contains(sources[index].id) {
+            guard let source = current.first(where: { $0.id == sources[index].id }),
+                  source.url.path != sources[index].url.path else { continue }
+            roots.append(contentsOf: [sources[index].url, source.url])
+            sources[index] = source
+        }
+        guard !roots.isEmpty else { return }
+        func affected(_ path: String) -> Bool { roots.contains { $0.path == path || $0.containsFile(atPath: path) } }
+        files = files.filter { !affected($0.value.track.url.path) }
+        for (id, file) in existing where affected(file.track.url.path) { files[id] = file }
+        aliases = aliases.filter { !affected($0.key) }
+        for (path, id) in known where affected(path) { aliases[path] = id }
+        sidecars.retain { !affected($0) }
+        errors.restoreIssues(issues, matching: affected)
+        updateCounts()
+    }
+
+    mutating func updateCounts() {
+        for index in sources.indices {
+            let source = sources[index]
+            let count = files.values.count { source.url.containsFile(atPath: $0.track.url.path) }
+            sources[index].report(source.status, count: count)
+        }
+    }
 }
 
 nonisolated struct LibraryScanProgress: Equatable, Sendable {
@@ -174,6 +208,11 @@ nonisolated struct LibraryReadErrors: Sendable {
         issues.append(LibraryScanIssue(sourceID: source?.id, url: url, message: message))
     }
 
+    mutating func restoreIssues(_ previous: [LibraryScanIssue], matching affected: (String) -> Bool) {
+        issues.removeAll { affected($0.url.path) }
+        issues.append(contentsOf: previous.filter { affected($0.url.path) })
+    }
+
     mutating func add(_ url: URL, _ error: any Error) {
         add(url, (error as? AudioFileMetadata.ReadError)?.message ?? error.localizedDescription)
     }
@@ -221,6 +260,14 @@ private nonisolated struct OpenedSource {
     }
 }
 
+nonisolated struct CatalogRelocation: Sendable {
+    let sources: [LibrarySource]
+    let files: [AudioTrack.ID: IndexedAudioFile]
+    let aliases: [String: AudioTrack.ID]
+    let issues: [LibraryScanIssue]
+    let moved: Set<UUID>
+}
+
 private nonisolated struct SourceMoves {
     private let moves: [OpenedSource]
 
@@ -230,6 +277,47 @@ private nonisolated struct SourceMoves {
     }
 
     var isEmpty: Bool { moves.isEmpty }
+
+    func relocating(_ aliases: [String: AudioTrack.ID]) -> [String: AudioTrack.ID] {
+        guard !isEmpty else { return aliases }
+        var result: [String: AudioTrack.ID] = [:]
+        for (path, id) in aliases {
+            let url = URL(filePath: path, directoryHint: .notDirectory)
+            if let target = destination(of: url) {
+                if target.path != id { result[target.path] = id }
+            } else if result[path] == nil {
+                result[path] = id
+            }
+        }
+        return result
+    }
+
+    func relocation(of sources: [LibrarySource], catalog: ScannedFiles,
+                    issues: [LibraryScanIssue]) -> CatalogRelocation? {
+        guard !isEmpty else { return nil }
+        var changed: [UUID: LibrarySource] = [:]
+        var recoveredRoots = Set<String>()
+        for move in moves {
+            var source = move.source
+            let url = source.url
+            let ready = FileManager.default.isReadableFile(atPath: url.path) &&
+                (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+            let count = catalog.byPath.keys.count { url.containsFile(atPath: $0) }
+            source.report(ready ? .ready : .unavailable, count: count)
+            if ready { recoveredRoots.insert(move.original.path) }
+            changed[source.id] = source
+        }
+        let relocated = issues.compactMap { issue -> LibraryScanIssue? in
+            guard !recoveredRoots.contains(issue.url.path) else { return nil }
+            return LibraryScanIssue(sourceID: issue.sourceID, url: destination(of: issue.url) ?? issue.url,
+                                    message: issue.message)
+        }
+        return CatalogRelocation(
+            sources: sources.map { changed[$0.id] ?? $0 },
+            files: Dictionary(uniqueKeysWithValues: catalog.byPath.values.lazy.map { ($0.track.id, $0) }),
+            aliases: catalog.identity.aliases, issues: relocated, moved: Set(changed.keys)
+        )
+    }
 
     func destination(of url: URL) -> URL? {
         guard !moves.isEmpty else { return nil }
@@ -253,13 +341,10 @@ private nonisolated struct ScannedFiles {
                 if located[path] == nil { located[path] = file }
                 continue
             }
-            located[url.path] = IndexedAudioFile(
-                track: file.track.identified(as: file.track.id, at: url),
-                stamp: file.stamp, metadataVersion: file.metadataVersion
-            )
+            located[url.path] = file.relocated(to: url)
         }
         byPath = located
-        identity = TrackIdentity(remembering: aliases, locations: located)
+        identity = TrackIdentity(remembering: moves.relocating(aliases), locations: located)
     }
 }
 
@@ -378,11 +463,7 @@ nonisolated enum LibraryScanner {
         if !report.errors.offlineItems.isEmpty {
             report.files = report.files.filter { !report.errors.isOffline($0.value.track.url.path) }
         }
-        for index in report.sources.indices {
-            let source = report.sources[index]
-            let count = report.files.values.count { source.url.containsFile(atPath: $0.track.url.path) }
-            report.sources[index].report(source.status, count: count)
-        }
+        report.updateCounts()
         progress.currentSourceName = nil
         await onProgress(progress)
         return report
@@ -394,8 +475,9 @@ nonisolated enum LibraryScanner {
         permanent: [String: IndexedAudioFile],
         sources: [LibrarySource],
         aliases: [String: AudioTrack.ID] = [:],
+        issues: [LibraryScanIssue] = [],
         musicAccess: MusicLibraryAccess = .currentUser
-    ) async -> (files: [TemporaryAudioFile], errors: LibraryReadErrors, sourcesMoved: Bool) {
+    ) async -> (files: [TemporaryAudioFile], errors: LibraryReadErrors, relocation: CatalogRelocation?) {
         let moves = SourceMoves(sources.map { OpenedSource($0, access: musicAccess) })
         let catalog = ScannedFiles(permanent, aliases: aliases, moves: moves)
         var files: [TemporaryAudioFile] = []
@@ -432,7 +514,7 @@ nonisolated enum LibraryScanner {
                 }
             }
         }
-        return (files, errors, !moves.isEmpty)
+        return (files, errors, moves.relocation(of: sources, catalog: catalog, issues: issues))
     }
 
     private struct Candidate {

@@ -31,6 +31,7 @@ final class LibraryStore {
     @ObservationIgnored private var canWriteIndex = false
     @ObservationIgnored private var sidecars: LibrarySidecars?
     @ObservationIgnored private var aliases: [String: AudioTrack.ID] = [:]
+    @ObservationIgnored private var catalogGeneration = 0
 
     var hasIndexedTracks: Bool { !files.isEmpty }
 
@@ -111,6 +112,8 @@ final class LibraryStore {
         scanError = initialError
         let priorIssues = mode == .cleanup ? scanIssues : []
         await scans.run(sources, files: files, aliases: aliases, priorIssues: priorIssues, mode: mode) { report, control in
+            var report = report
+            report.preserveRelocations(scans.movedSources, sources: sources, files: files, aliases: aliases, issues: scanIssues)
             await finishScan(report, mode: mode, control: control)
         }
     }
@@ -165,38 +168,59 @@ final class LibraryStore {
 
     func indexTemporary(_ urls: [URL]) async -> [AudioTrack] {
         temporaryError = nil
-        let previous = files
-        let (records, errors, moved) = await LibraryScanner.scanTemporary(
-            urls, permanent: previous, sources: sources, aliases: aliases
-        )
-        guard !Task.isCancelled else { return [] }
-        if moved && !scans.isScanning { await rescan() }
-        while scans.isSaving {
-            await withCheckedContinuation { continuation in
-                scans.afterPublication { continuation.resume() }
+        while !Task.isCancelled {
+            let generation = catalogGeneration
+            let registered = sources
+            let result = await LibraryScanner.scanTemporary(
+                urls, permanent: files, sources: registered, aliases: aliases, issues: scanIssues
+            )
+            while scans.isSaving {
+                await withCheckedContinuation { continuation in
+                    scans.afterPublication { continuation.resume() }
+                }
             }
+            guard !Task.isCancelled else { return [] }
+            guard generation == catalogGeneration, registered == sources else { continue }
+            temporaryError = result.errors.summary
+            return applyOpen(result.files, relocation: result.relocation)
         }
-        guard !Task.isCancelled else { return [] }
-        temporaryError = errors.summary
+        return []
+    }
+
+    private func applyOpen(_ records: [TemporaryAudioFile], relocation: CatalogRelocation?) -> [AudioTrack] {
+        if let relocation {
+            sources = relocation.sources
+            scanIssues = relocation.issues
+            aliases = relocation.aliases
+            sidecars = nil
+            scans.recordRelocation(relocation.moved)
+            sourceWatcher?.watch(sources)
+        }
+        let catalog = relocation?.files ?? files
         var updates: [AudioTrack.ID: IndexedAudioFile] = [:]
         for record in records where !record.file.track.isTemporary {
             let id = record.file.track.id
-            if let old = previous[id], old == files[id], old.track.url == record.file.track.url, old != record.file {
+            if let old = catalog[id], old.track.url == record.file.track.url, old != record.file {
                 updates[id] = record.file
                 scans.recordReplacement(record.file)
             }
         }
-        if !updates.isEmpty {
-            publish(files.merging(updates) { _, replacement in replacement })
+        if relocation != nil || !updates.isEmpty {
+            publish(updates.isEmpty ? catalog : catalog.merging(updates) { _, replacement in replacement })
             persist()
-        }
-        if records.contains(where: { temporaryFiles[$0.file.track.id] != nil }) {
+        } else if records.contains(where: { temporaryFiles[$0.file.track.id] != nil }) {
             clearArtworkCache()
             lyricsRevision &+= 1
         }
-        return records.map { record in
+        return records.compactMap { record in
             let id = record.file.track.id
-            if let current = files[id] { return current.track }
+            if let current = files[id] {
+                guard current.track.url.path == record.file.track.url.path else {
+                    temporaryError = String(localized: "The item is unavailable.")
+                    return nil
+                }
+                return current.track
+            }
             var track = record.file.track
             track.isTemporary = true
             let sessionFile = IndexedAudioFile(
@@ -226,23 +250,25 @@ final class LibraryStore {
     }
 
     func access(_ track: AudioTrack) -> SecurityScopeLease? {
-        let result = fileAccess(for: track).resolve()
+        guard let result = fileAccess(for: track)?.resolve() else { return nil }
         applySourceUpdates(result.updates)
         return result.lease
     }
 
     func artwork(for track: AudioTrack) async -> Data? {
+        guard let access = fileAccess(for: track) else { return nil }
         if let cached = artworkCache.value(for: track.id) { return cached }
         let revision = artworkRevision
-        let (artwork, updates) = await fileAccess(for: track).readArtwork()
+        let (artwork, updates) = await access.readArtwork()
         guard !Task.isCancelled, revision == artworkRevision else { return nil }
         applySourceUpdates(updates)
         if let artwork { artworkCache.insert(artwork, for: track.id) }
         return artwork
     }
 
-    private func fileAccess(for track: AudioTrack) -> LibraryFileAccess {
-        LibraryFileAccess(track: track, sources: sources, temporaryLease: temporaryFiles[track.id]?.lease)
+    private func fileAccess(for track: AudioTrack) -> LibraryFileAccess? {
+        if let indexed = files[track.id], indexed.track.url != track.url { return nil }
+        return LibraryFileAccess(track: track, sources: sources, temporaryLease: temporaryFiles[track.id]?.lease)
     }
 
     private func applySourceUpdates(_ updates: [LibraryFileAccess.SourceUpdate]) {
@@ -282,6 +308,7 @@ final class LibraryStore {
     }
 
     private func publish(_ files: [String: IndexedAudioFile]) {
+        catalogGeneration &+= 1
         defer { onCatalogChange?() }
         lyricsRevision &+= 1
         clearArtworkCache()

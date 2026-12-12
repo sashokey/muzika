@@ -14,6 +14,7 @@ final class LibraryScanCoordinator {
     @ObservationIgnored private var pending: (@MainActor () async -> Void)?
     @ObservationIgnored private var deferredChanges: [@MainActor () -> Void] = []
     @ObservationIgnored private var replacements: [AudioTrack.ID: IndexedAudioFile] = [:]
+    @ObservationIgnored private(set) var movedSources: Set<UUID> = []
 
     func pause() {
         guard let current, !isSaving else { return }
@@ -44,6 +45,10 @@ final class LibraryScanCoordinator {
         if isScanning { replacements[file.track.id] = file }
     }
 
+    func recordRelocation(_ ids: Set<UUID>) {
+        if isScanning { movedSources.formUnion(ids) }
+    }
+
     func run(_ sources: [LibrarySource], files: [AudioTrack.ID: IndexedAudioFile],
              aliases: [String: AudioTrack.ID] = [:], priorIssues: [LibraryScanIssue] = [], mode: LibraryScanMode,
              publish: (LibraryScanReport, LibraryScanControl) async -> Void) async {
@@ -67,8 +72,12 @@ final class LibraryScanCoordinator {
         }
         guard isCurrent(control) else { return }
         if var report, !Task.isCancelled {
-            for (id, file) in replacements where report.files[id] == files[id] {
-                report.files[id] = file
+            for (id, file) in replacements {
+                guard let original = files[id], let scanned = report.files[id] else { continue }
+                let location = scanned.track.url
+                if scanned == original || scanned == original.relocated(to: location) {
+                    report.files[id] = file.relocated(to: location)
+                }
             }
             isSaving = true
             await publish(report, control)
@@ -102,6 +111,7 @@ final class LibraryScanCoordinator {
         current = nil
         isSaving = false
         replacements.removeAll()
+        movedSources.removeAll()
         progress = nil
         let changes = deferredChanges
         deferredChanges.removeAll()
