@@ -390,25 +390,17 @@ nonisolated enum LibraryScanner {
                 errors.skipOffline(url)
                 continue
             }
-            if let permanentFile = catalog.byPath[lease.canonicalURL.path] {
-                if seen.insert(lease.canonicalURL.path).inserted {
-                    files.append(TemporaryAudioFile(file: permanentFile, lease: lease))
-                }
-                continue
-            }
             let children = await audioFiles(in: lease.canonicalURL, errors: &errors, musicAccess: musicAccess)
             for candidate in children {
                 if Task.isCancelled { break }
-                let id = candidate.url.path
-                guard seen.insert(id).inserted else { continue }
+                let path = candidate.url.path
+                guard seen.insert(path).inserted else { continue }
                 do {
-                    let file: IndexedAudioFile
-                    if let permanentFile = catalog.byPath[id] {
-                        file = permanentFile
-                    } else {
-                        file = try await indexed(candidate, id: catalog.identity.id(for: id), previous: nil,
-                                                 addedAt: openedAt, isTemporary: true)
-                    }
+                    let prior = catalog.byPath[path]
+                    let file = try await indexed(
+                        candidate, id: prior?.track.id ?? catalog.identity.id(for: path),
+                        previous: prior, addedAt: openedAt, isTemporary: prior == nil
+                    )
                     files.append(TemporaryAudioFile(file: file, lease: lease))
                 } catch is CancellationError {
                     break

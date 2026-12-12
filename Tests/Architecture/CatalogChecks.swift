@@ -17,6 +17,7 @@ enum CatalogChecks {
               "Offline matches must respect path boundaries")
         try await failedMetadataRead(root, check)
         try await reusedLocation(root, check)
+        try await openReplacement(root, check)
         try await renamedSource(root, check)
         try await nestedRename(root, parentFirst: true, check)
         try await nestedRename(root, parentFirst: false, check)
@@ -75,6 +76,27 @@ enum CatalogChecks {
         try FileManager.default.moveItem(at: f.audio, to: root.appending(path: "removed.flac"))
         await f.library.rescan()
         check(f.playback.queue.isEmpty, "A removed file remained queued without a window")
+    }
+
+    private static func openReplacement(_ root: URL, _ check: Check) async throws {
+        let tests = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        let full = try Data(contentsOf: tests.appending(path: "Playback/Fixtures/Full.flac"))
+        for folder in [true, false] {
+            let f = try Fixture(root, name: "explicit-\(folder)")
+            await f.library.addSource(f.directory)
+            let old = f.library.tracks[0]
+            try full.write(to: f.audio, options: .atomic)
+            let library = LibraryStore(storageURL: f.index)
+            let songs = await library.indexTemporary([folder ? f.directory : f.audio])
+            let player = PlaybackController(library: library, defaults: f.defaults, mode: .offline)
+            player.addToQueue(songs, next: false)
+            player.seek(to: 8)
+            library.flush()
+            let restored = LibraryStore(storageURL: f.index)
+            check(player.current?.duration == 12 && player.position == 8 && player.current?.id == old.id &&
+                  restored.track(id: old.id)?.duration == 12 && player.current?.addedAt == old.addedAt,
+                  "Explicit open reused a replaced file, folder = \(folder)")
+        }
     }
 
     private static func reusedLocation(_ root: URL, _ check: Check) async throws {
