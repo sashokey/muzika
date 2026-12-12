@@ -46,12 +46,14 @@
 "Backing vocals. Seeks to this line." = "Backing vocals. Seeks to this line.";
 "Bit Depth" = "Bit Depth";
 "Bitrate" = "Bitrate";
+"Bottom" = "Bottom";
 "Browse Library" = "Browse Library";
 "Browsing" = "Browsing";
 "Bundle Version" = "Bundle Version";
 "Cached Data" = "Cached Data";
 "Cancel" = "Cancel";
 "Card" = "Card";
+"Center" = "Center";
 "Channels" = "Channels";
 "Cleanup Missing Files" = "Cleanup Missing Files";
 "Clear" = "Clear";
@@ -98,6 +100,7 @@
 "Filter Songs" = "Filter Songs";
 "Filters" = "Filters";
 "Find artists, albums, songs, and local lyrics." = "Find artists, albums, songs, and local lyrics.";
+"First line" = "First line";
 "Folder Order" = "Folder Order";
 "Folders" = "Folders";
 "Force Full Scan" = "Force Full Scan";
@@ -128,6 +131,7 @@
 "Larger" = "Larger";
 "Last 30 Days" = "Last 30 Days";
 "Last 7 Days" = "Last 7 Days";
+"Last line" = "Last line";
 "Last scanned" = "Last scanned";
 "Last used" = "Last used";
 "Layout" = "Layout";
@@ -283,6 +287,7 @@
 "The local lyrics could not be read." = "The local lyrics could not be read.";
 "This Year" = "This Year";
 "Title" = "Title";
+"Top" = "Top";
 "Top Songs" = "Top Songs";
 "Total: %lld" = "Total: %lld";
 "Track" = "Track";

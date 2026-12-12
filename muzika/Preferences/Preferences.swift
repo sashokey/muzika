@@ -57,6 +57,8 @@ enum PreferencesItem: String, CaseIterable, Identifiable {
     case lyricsBlur = "Lyrics blur"
     case animatedWordHighlighting = "Animated word highlighting"
     case autoScrollUntimedLyrics = "Auto-scroll untimed lyrics"
+    case untimedFirstLine = "First line"
+    case untimedLastLine = "Last line"
     case lyricsTiming = "Lyrics timing"
     case defaultView = "Default view"
     case audioQuality = "Audio quality"
@@ -97,6 +99,8 @@ enum PreferencesItem: String, CaseIterable, Identifiable {
         case .lyricsBlur: String(localized: "Lyrics blur")
         case .animatedWordHighlighting: String(localized: "Animated word highlighting")
         case .autoScrollUntimedLyrics: String(localized: "Auto-scroll untimed lyrics")
+        case .untimedFirstLine: String(localized: "First line")
+        case .untimedLastLine: String(localized: "Last line")
         case .lyricsTiming: String(localized: "Lyrics timing")
         case .defaultView: String(localized: "Default view")
         case .audioQuality: String(localized: "Audio quality")
@@ -123,7 +127,8 @@ enum PreferencesItem: String, CaseIterable, Identifiable {
             .appearance
         case .loudVolume, .loudVolumeThreshold, .gapless, .noDuplicates, .lockQueue, .spatialAudio:
             .playback
-        case .lyricsSize, .lyricsBlur, .animatedWordHighlighting, .autoScrollUntimedLyrics, .lyricsTiming:
+        case .lyricsSize, .lyricsBlur, .animatedWordHighlighting, .autoScrollUntimedLyrics,
+             .untimedFirstLine, .untimedLastLine, .lyricsTiming:
             .lyrics
         case .defaultView, .audioQuality, .songTap, .autoScan, .addFolder, .scanStatus, .scanLibrary, .forceScan,
              .cleanupMissing, .unreadableFiles, .clearLibrary:
@@ -221,6 +226,8 @@ enum CoverStyle: String, CaseIterable, Identifiable {
 @Observable
 final class Preferences {
     private static let artistsArrangementKey = "library.artistsArrangement"
+    private static let untimedFirstLineKey = "lyrics.untimedFirstLine"
+    private static let untimedLastLineKey = "lyrics.untimedLastLine"
     @ObservationIgnored private let defaults: UserDefaults
 
     var heroAnimations: Bool {
@@ -265,6 +272,12 @@ final class Preferences {
     var automaticallyScrollsUntimedLyrics: Bool {
         didSet { defaults.set(automaticallyScrollsUntimedLyrics, forKey: "lyrics.autoScrollUntimed") }
     }
+    var untimedFirstLine: UntimedLyricsPlacement.FirstLine {
+        didSet { defaults.set(untimedFirstLine.rawValue, forKey: Self.untimedFirstLineKey) }
+    }
+    var untimedLastLine: UntimedLyricsPlacement.LastLine {
+        didSet { defaults.set(untimedLastLine.rawValue, forKey: Self.untimedLastLineKey) }
+    }
     var lyricsOffset: Double {
         didSet { defaults.set(lyricsOffset, forKey: "lyrics.offset") }
     }
@@ -306,6 +319,8 @@ final class Preferences {
         lyricsBlur = defaults.object(forKey: "lyrics.blur") as? Bool ?? true
         animatesWordHighlighting = defaults.object(forKey: "lyrics.animatesWordHighlighting") as? Bool ?? true
         automaticallyScrollsUntimedLyrics = defaults.object(forKey: "lyrics.autoScrollUntimed") as? Bool ?? true
+        untimedFirstLine = .init(rawValue: defaults.string(forKey: Self.untimedFirstLineKey) ?? "") ?? .center
+        untimedLastLine = .init(rawValue: defaults.string(forKey: Self.untimedLastLineKey) ?? "") ?? .center
         lyricsOffset = defaults.object(forKey: "lyrics.offset") as? Double ?? 0
         defaultView = LibraryDefaultView(rawValue: defaults.string(forKey: "library.defaultView") ?? "") ?? .lastUsed
         artistsArrangement = GroupArrangement(rawValue: defaults.string(forKey: Self.artistsArrangementKey) ?? "") ?? .title

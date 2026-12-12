@@ -46,12 +46,14 @@
 "Backing vocals. Seeks to this line." = "백 보컬입니다. 이 줄의 재생 위치로 이동합니다.";
 "Bit Depth" = "비트 깊이";
 "Bitrate" = "비트율";
+"Bottom" = "하단";
 "Browse Library" = "보관함 둘러보기";
 "Browsing" = "탐색";
 "Bundle Version" = "번들 버전";
 "Cached Data" = "캐시 데이터";
 "Cancel" = "취소";
 "Card" = "카드";
+"Center" = "가운데";
 "Channels" = "채널";
 "Cleanup Missing Files" = "누락된 파일 기록 정리";
 "Clear" = "지우기";
@@ -98,6 +100,7 @@
 "Filter Songs" = "노래 필터링";
 "Filters" = "필터";
 "Find artists, albums, songs, and local lyrics." = "아티스트, 앨범, 노래 및 로컬 가사를 찾을 수 있습니다.";
+"First line" = "첫 줄";
 "Folder Order" = "폴더 순서";
 "Folders" = "폴더";
 "Force Full Scan" = "전체 스캔 강제 실행";
@@ -128,6 +131,7 @@
 "Larger" = "더 크게";
 "Last 30 Days" = "최근 30일";
 "Last 7 Days" = "최근 7일";
+"Last line" = "마지막 줄";
 "Last scanned" = "마지막 스캔";
 "Last used" = "마지막으로 사용한 보기";
 "Layout" = "레이아웃";
@@ -283,6 +287,7 @@
 "The local lyrics could not be read." = "로컬 가사를 읽을 수 없습니다.";
 "This Year" = "올해";
 "Title" = "제목";
+"Top" = "상단";
 "Top Songs" = "가장 많이 재생한 노래";
 "Total: %lld" = "합계: %lld";
 "Track" = "트랙";

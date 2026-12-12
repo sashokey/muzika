@@ -46,12 +46,14 @@
 "Backing vocals. Seeks to this line." = "เสียงร้องประสาน เล่นจากบรรทัดนี้";
 "Bit Depth" = "ความลึกบิต";
 "Bitrate" = "อัตราบิต";
+"Bottom" = "ด้านล่าง";
 "Browse Library" = "เลือกดูคลังเพลง";
 "Browsing" = "การเรียกดู";
 "Bundle Version" = "เวอร์ชันบันเดิล";
 "Cached Data" = "ข้อมูลในแคช";
 "Cancel" = "ยกเลิก";
 "Card" = "การ์ด";
+"Center" = "กึ่งกลาง";
 "Channels" = "ช่องสัญญาณ";
 "Cleanup Missing Files" = "เอาไฟล์ที่หายไปออกจากดัชนี";
 "Clear" = "ล้าง";
@@ -98,6 +100,7 @@
 "Filter Songs" = "กรองเพลง";
 "Filters" = "ฟิลเตอร์";
 "Find artists, albums, songs, and local lyrics." = "ค้นหาศิลปิน อัลบั้ม เพลง และเนื้อเพลงในเครื่อง";
+"First line" = "บรรทัดแรก";
 "Folder Order" = "ลำดับโฟลเดอร์";
 "Folders" = "โฟลเดอร์";
 "Force Full Scan" = "สแกนใหม่ทั้งหมด";
@@ -128,6 +131,7 @@
 "Larger" = "ใหญ่ขึ้น";
 "Last 30 Days" = "30 วันที่ผ่านมา";
 "Last 7 Days" = "7 วันที่ผ่านมา";
+"Last line" = "บรรทัดสุดท้าย";
 "Last scanned" = "สแกนล่าสุด";
 "Last used" = "มุมมองที่ใช้ล่าสุด";
 "Layout" = "การจัดวาง";
@@ -283,6 +287,7 @@
 "The local lyrics could not be read." = "ไม่สามารถอ่านเนื้อเพลงในเครื่องได้";
 "This Year" = "ปีนี้";
 "Title" = "ชื่อเพลง";
+"Top" = "ด้านบน";
 "Top Songs" = "เพลงที่เล่นบ่อยที่สุด";
 "Total: %lld" = "ทั้งหมด: %lld";
 "Track" = "แทร็ก";

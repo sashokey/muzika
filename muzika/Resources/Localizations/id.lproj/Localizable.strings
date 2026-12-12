@@ -46,12 +46,14 @@
 "Backing vocals. Seeks to this line." = "Vokal latar. Lompat ke baris ini.";
 "Bit Depth" = "Kedalaman Bit";
 "Bitrate" = "Laju Bit";
+"Bottom" = "Bawah";
 "Browse Library" = "Telusuri Perpustakaan";
 "Browsing" = "Penelusuran";
 "Bundle Version" = "Versi bundel";
 "Cached Data" = "Data Cache";
 "Cancel" = "Batalkan";
 "Card" = "Kartu";
+"Center" = "Tengah";
 "Channels" = "Saluran";
 "Cleanup Missing Files" = "Bersihkan Entri File yang Hilang";
 "Clear" = "Bersihkan";
@@ -98,6 +100,7 @@
 "Filter Songs" = "Filter Lagu";
 "Filters" = "Filter";
 "Find artists, albums, songs, and local lyrics." = "Cari artis, album, lagu, dan lirik lokal.";
+"First line" = "Baris pertama";
 "Folder Order" = "Urutan Folder";
 "Folders" = "Folder";
 "Force Full Scan" = "Pindai Ulang Sepenuhnya";
@@ -128,6 +131,7 @@
 "Larger" = "Lebih Besar";
 "Last 30 Days" = "30 Hari Terakhir";
 "Last 7 Days" = "7 Hari Terakhir";
+"Last line" = "Baris terakhir";
 "Last scanned" = "Terakhir dipindai";
 "Last used" = "Terakhir digunakan";
 "Layout" = "Tata Letak";
@@ -283,6 +287,7 @@
 "The local lyrics could not be read." = "Lirik lokal tidak dapat dibaca.";
 "This Year" = "Tahun Ini";
 "Title" = "Judul";
+"Top" = "Atas";
 "Top Songs" = "Lagu Teratas";
 "Total: %lld" = "Total: %lld";
 "Track" = "Track";

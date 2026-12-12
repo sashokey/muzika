@@ -260,6 +260,16 @@ struct PreferencesView: View {
                 Section("Scrolling") {
                     Toggle(PreferencesItem.autoScrollUntimedLyrics.title, isOn: $preferences.automaticallyScrollsUntimedLyrics)
                         .id(PreferencesItem.autoScrollUntimedLyrics)
+                    Picker(PreferencesItem.untimedFirstLine.title, selection: $preferences.untimedFirstLine) {
+                        Text("Top").tag(UntimedLyricsPlacement.FirstLine.top)
+                        Text("Center").tag(UntimedLyricsPlacement.FirstLine.center)
+                    }
+                    .id(PreferencesItem.untimedFirstLine)
+                    Picker(PreferencesItem.untimedLastLine.title, selection: $preferences.untimedLastLine) {
+                        Text("Center").tag(UntimedLyricsPlacement.LastLine.center)
+                        Text("Bottom").tag(UntimedLyricsPlacement.LastLine.bottom)
+                    }
+                    .id(PreferencesItem.untimedLastLine)
                 }
             }
         case .localLibrary:

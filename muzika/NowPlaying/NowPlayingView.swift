@@ -305,7 +305,9 @@ struct NowPlayingView: View {
                         automaticallyScrollsUntimedLyrics: state.preferences.automaticallyScrollsUntimedLyrics,
                         seek: state.playback.seek(to:), topOverflow: topOverflow,
                         positionSnapshot: { state.playback.position }, duration: state.playback.current?.duration,
-                        bottomClearance: panelControlsHeight + 12, isWindowVisible: visibleWindow
+                        bottomClearance: panelControlsHeight + 12, isWindowVisible: visibleWindow,
+                        untimedPlacement: .init(firstLine: state.preferences.untimedFirstLine,
+                                                lastLine: state.preferences.untimedLastLine)
                     )
                     .id(trackID)
                     .transition(.opacity)

@@ -46,12 +46,14 @@
 "Backing vocals. Seeks to this line." = "सहगायन। प्लेबैक को इस पंक्ति पर ले जाता है।";
 "Bit Depth" = "बिट डेप्थ";
 "Bitrate" = "बिटरेट";
+"Bottom" = "नीचे";
 "Browse Library" = "लाइब्रेरी ब्राउज़ करें";
 "Browsing" = "ब्राउज़िंग";
 "Bundle Version" = "बंडल संस्करण";
 "Cached Data" = "कैश में सहेजा गया डेटा";
 "Cancel" = "रद्द करें";
 "Card" = "कार्ड";
+"Center" = "बीच में";
 "Channels" = "चैनल";
 "Cleanup Missing Files" = "गुम फ़ाइलों की प्रविष्टियाँ हटाएँ";
 "Clear" = "साफ़ करें";
@@ -98,6 +100,7 @@
 "Filter Songs" = "गीत फ़िल्टर करें";
 "Filters" = "फ़िल्टर";
 "Find artists, albums, songs, and local lyrics." = "कलाकार, ऐल्बम, गीत और स्थानीय फ़ाइलों में मौजूद गीत के बोल खोजें।";
+"First line" = "पहली पंक्ति";
 "Folder Order" = "फ़ोल्डर का क्रम";
 "Folders" = "फ़ोल्डर";
 "Force Full Scan" = "दोबारा पूरा स्कैन करें";
@@ -128,6 +131,7 @@
 "Larger" = "बड़ा";
 "Last 30 Days" = "पिछले 30 दिन";
 "Last 7 Days" = "पिछले 7 दिन";
+"Last line" = "आख़िरी पंक्ति";
 "Last scanned" = "पिछला स्कैन";
 "Last used" = "पिछला इस्तेमाल किया गया";
 "Layout" = "लेआउट";
@@ -283,6 +287,7 @@
 "The local lyrics could not be read." = "स्थानीय फ़ाइलों से गीत के बोल नहीं पढ़े जा सके।";
 "This Year" = "इस साल";
 "Title" = "शीर्षक";
+"Top" = "ऊपर";
 "Top Songs" = "सबसे ज़्यादा सुने गए गीत";
 "Total: %lld" = "कुल : %lld";
 "Track" = "ट्रैक";

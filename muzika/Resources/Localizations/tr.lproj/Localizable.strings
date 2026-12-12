@@ -46,12 +46,14 @@
 "Backing vocals. Seeks to this line." = "Vokal eşliği. Bu satıra atlar.";
 "Bit Depth" = "Bit derinliği";
 "Bitrate" = "Bit hızı";
+"Bottom" = "Alt";
 "Browse Library" = "Arşivi aç";
 "Browsing" = "Göz atma";
 "Bundle Version" = "Paket sürümü";
 "Cached Data" = "Önbellekteki veriler";
 "Cancel" = "Vazgeç";
 "Card" = "Kart";
+"Center" = "Orta";
 "Channels" = "Kanallar";
 "Cleanup Missing Files" = "Eksik dosyaları arşivden kaldır";
 "Clear" = "Temizle";
@@ -98,6 +100,7 @@
 "Filter Songs" = "Parçaları filtrele";
 "Filters" = "Filtreler";
 "Find artists, albums, songs, and local lyrics." = "Sanatçıları, albümleri, parçaları ve yerel şarkı sözlerini bulun.";
+"First line" = "İlk satır";
 "Folder Order" = "Klasör sırası";
 "Folders" = "Klasörler";
 "Force Full Scan" = "Tam tarama başlat";
@@ -128,6 +131,7 @@
 "Larger" = "Daha büyük";
 "Last 30 Days" = "Son 30 gün";
 "Last 7 Days" = "Son 7 gün";
+"Last line" = "Son satır";
 "Last scanned" = "Son tarama";
 "Last used" = "Son kullanılan";
 "Layout" = "Yerleşim";
@@ -283,6 +287,7 @@
 "The local lyrics could not be read." = "Yerel şarkı sözleri okunamadı.";
 "This Year" = "Bu yıl";
 "Title" = "Başlık";
+"Top" = "Üst";
 "Top Songs" = "En çok çalınan parçalar";
 "Total: %lld" = "Toplam: %lld";
 "Track" = "Parça";

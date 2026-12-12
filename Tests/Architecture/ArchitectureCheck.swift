@@ -54,12 +54,40 @@ enum ArchitectureCheck {
         check(!HistoryStore(file: settingsFile, defaults: defaults).continueListening,
               "Continue listening did not use the injected preferences")
         checkQualitySorting(check)
+        checkUntimedLyricsPreferences(check)
         check(PreferencesItem.matching("GPL-3.0").isEmpty,
               "Search returned a license row with no bundled license")
         if !failures.isEmpty {
             FileHandle.standardError.write(Data((failures.joined(separator: "\n") + "\n").utf8))
             exit(1)
         }
+    }
+
+    @MainActor
+    private static func checkUntimedLyricsPreferences(_ check: (Bool, String) -> Void) {
+        for label in ["First line", "Last line"] {
+            check(PreferencesItem.matching(label).first?.page == .lyrics,
+                  "Settings search should find \(label) on the Lyrics page")
+        }
+        let defaults = MemoryDefaults()
+        let preferences = Preferences(defaults: defaults)
+        check(preferences.untimedFirstLine == .center && preferences.untimedLastLine == .center,
+              "Untimed lyrics should start and end at Center by default")
+        preferences.untimedFirstLine = .top
+        let first = Preferences(defaults: defaults)
+        check(first.untimedFirstLine == .top && first.untimedLastLine == .center,
+              "Changing the first line should preserve the last line position")
+        first.untimedLastLine = .bottom
+        let both = Preferences(defaults: defaults)
+        check(both.untimedFirstLine == .top && both.untimedLastLine == .bottom,
+              "Both untimed line positions should survive relaunch")
+        defaults.set("bottom", forKey: "lyrics.untimedFirstLine")
+        let invalidFirst = Preferences(defaults: defaults)
+        check(invalidFirst.untimedFirstLine == .center && invalidFirst.untimedLastLine == .bottom,
+              "An invalid first line position should reset only that position")
+        defaults.set("top", forKey: "lyrics.untimedLastLine")
+        check(Preferences(defaults: defaults).untimedLastLine == .center,
+              "An invalid last line position should fall back to Center")
     }
 
     @MainActor

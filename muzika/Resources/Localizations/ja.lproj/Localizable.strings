@@ -46,12 +46,14 @@
 "Backing vocals. Seeks to this line." = "バックボーカル。この行の再生位置に移動します。";
 "Bit Depth" = "ビット深度";
 "Bitrate" = "ビットレート";
+"Bottom" = "下";
 "Browse Library" = "ライブラリをブラウズ";
 "Browsing" = "ブラウズ";
 "Bundle Version" = "バンドルバージョン";
 "Cached Data" = "キャッシュデータ";
 "Cancel" = "キャンセル";
 "Card" = "カード";
+"Center" = "中央";
 "Channels" = "チャンネル";
 "Cleanup Missing Files" = "見つからないファイルの登録を解除";
 "Clear" = "消去";
@@ -98,6 +100,7 @@
 "Filter Songs" = "曲を絞り込む";
 "Filters" = "絞り込み";
 "Find artists, albums, songs, and local lyrics." = "アーティスト、アルバム、曲、ローカルの歌詞を検索できます。";
+"First line" = "最初の行";
 "Folder Order" = "フォルダの表示順";
 "Folders" = "フォルダ";
 "Force Full Scan" = "フルスキャンを強制実行";
@@ -128,6 +131,7 @@
 "Larger" = "大きめ";
 "Last 30 Days" = "過去30日間";
 "Last 7 Days" = "過去7日間";
+"Last line" = "最後の行";
 "Last scanned" = "前回のスキャン";
 "Last used" = "前回の表示";
 "Layout" = "レイアウト";
@@ -283,6 +287,7 @@
 "The local lyrics could not be read." = "ローカルの歌詞を読み込めませんでした。";
 "This Year" = "今年";
 "Title" = "タイトル";
+"Top" = "上";
 "Top Songs" = "よく聴いた曲";
 "Total: %lld" = "合計: %lld";
 "Track" = "トラック";

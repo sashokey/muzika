@@ -46,12 +46,14 @@
 "Backing vocals. Seeks to this line." = "غناء مصاحب. ينقل التشغيل إلى هذا السطر.";
 "Bit Depth" = "عمق البت";
 "Bitrate" = "معدل البت";
+"Bottom" = "أسفل";
 "Browse Library" = "تصفح المكتبة";
 "Browsing" = "التصفح";
 "Bundle Version" = "إصدار الحزمة";
 "Cached Data" = "البيانات المخزنة مؤقتًا";
 "Cancel" = "إلغاء";
 "Card" = "بطاقة";
+"Center" = "الوسط";
 "Channels" = "القنوات";
 "Cleanup Missing Files" = "إزالة الملفات المفقودة من الفهرس";
 "Clear" = "مسح";
@@ -98,6 +100,7 @@
 "Filter Songs" = "تصفية الأغاني";
 "Filters" = "عوامل التصفية";
 "Find artists, albums, songs, and local lyrics." = "البحث عن الفنانين والألبومات والأغاني وكلمات الأغاني المحلية.";
+"First line" = "السطر الأول";
 "Folder Order" = "ترتيب المجلدات";
 "Folders" = "المجلدات";
 "Force Full Scan" = "إجراء فحص كامل";
@@ -128,6 +131,7 @@
 "Larger" = "أكبر";
 "Last 30 Days" = "آخر ٣٠ يومًا";
 "Last 7 Days" = "آخر ٧ أيام";
+"Last line" = "السطر الأخير";
 "Last scanned" = "آخر فحص";
 "Last used" = "آخر عرض مستخدم";
 "Layout" = "التخطيط";
@@ -283,6 +287,7 @@
 "The local lyrics could not be read." = "تعذرت قراءة كلمات الأغنية المحلية.";
 "This Year" = "هذا العام";
 "Title" = "العنوان";
+"Top" = "أعلى";
 "Top Songs" = "الأغاني الأكثر تشغيلًا";
 "Total: %lld" = "الإجمالي: %lld";
 "Track" = "الأغنية";

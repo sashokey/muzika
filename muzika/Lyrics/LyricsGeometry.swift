@@ -17,7 +17,7 @@ nonisolated struct LyricsScrollGeometry: Sendable {
     init(heights: [CGFloat], spacing: CGFloat, viewportHeight: CGFloat, topOverflow: CGFloat, hasLeadingGap: Bool) {
         self.heights = heights
         self.viewportHeight = viewportHeight
-        anchor = Self.lineAnchor(viewportHeight: viewportHeight, topOverflow: topOverflow)
+        anchor = Self.centeredInsets(viewportHeight: viewportHeight, topOverflow: topOverflow).top
         gapExtent = 28 + spacing
         topInset = anchor + (hasLeadingGap ? gapExtent : 0)
         bottomInset = max(0, viewportHeight - anchor - topOverflow)
@@ -29,8 +29,9 @@ nonisolated struct LyricsScrollGeometry: Sendable {
         rowsHeight = heights.isEmpty ? 0 : next - spacing
     }
 
-    static func lineAnchor(viewportHeight: CGFloat, topOverflow: CGFloat) -> CGFloat {
-        max(0, (viewportHeight + topOverflow) * 0.36 - topOverflow)
+    static func centeredInsets(viewportHeight: CGFloat, topOverflow: CGFloat) -> (top: CGFloat, bottom: CGFloat) {
+        let inset = (viewportHeight + topOverflow) * 0.36
+        return (max(0, inset - topOverflow), inset)
     }
 
     func contentHeight(gapBefore: Int?) -> CGFloat {
@@ -76,6 +77,21 @@ nonisolated struct LyricsScrollGeometry: Sendable {
             else { lower = middle + 1 }
         }
         return lower
+    }
+}
+
+nonisolated struct UntimedLyricsPlacement: Equatable, Sendable {
+    enum FirstLine: String, Sendable { case top, center }
+    enum LastLine: String, Sendable { case center, bottom }
+
+    var firstLine: FirstLine = .center
+    var lastLine: LastLine = .center
+
+    func insets(viewportHeight: CGFloat, topOverflow: CGFloat, bottomClearance: CGFloat) -> (top: CGFloat, bottom: CGFloat) {
+        let centered = LyricsScrollGeometry.centeredInsets(viewportHeight: viewportHeight, topOverflow: topOverflow)
+        let top = firstLine == .center ? centered.top : 0
+        let bottom = lastLine == .center ? max(bottomClearance, centered.bottom) : bottomClearance
+        return (top, bottom)
     }
 }
 

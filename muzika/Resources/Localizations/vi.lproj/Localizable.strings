@@ -46,12 +46,14 @@
 "Backing vocals. Seeks to this line." = "Giọng hát đệm. Chuyển đến dòng này.";
 "Bit Depth" = "Độ sâu bit";
 "Bitrate" = "Tốc độ bit";
+"Bottom" = "Dưới cùng";
 "Browse Library" = "Duyệt thư viện";
 "Browsing" = "Duyệt thư viện";
 "Bundle Version" = "Phiên bản gói";
 "Cached Data" = "Dữ liệu bộ nhớ đệm";
 "Cancel" = "Hủy";
 "Card" = "Thẻ";
+"Center" = "Ở giữa";
 "Channels" = "Kênh";
 "Cleanup Missing Files" = "Dọn mục có tệp bị thiếu";
 "Clear" = "Xóa";
@@ -98,6 +100,7 @@
 "Filter Songs" = "Lọc bài hát";
 "Filters" = "Bộ lọc";
 "Find artists, albums, songs, and local lyrics." = "Tìm nghệ sĩ, album, bài hát và lời bài hát cục bộ.";
+"First line" = "Dòng đầu tiên";
 "Folder Order" = "Thứ tự thư mục";
 "Folders" = "Thư mục";
 "Force Full Scan" = "Quét lại toàn bộ";
@@ -128,6 +131,7 @@
 "Larger" = "Lớn hơn";
 "Last 30 Days" = "30 ngày qua";
 "Last 7 Days" = "7 ngày qua";
+"Last line" = "Dòng cuối cùng";
 "Last scanned" = "Lần quét cuối";
 "Last used" = "Dùng gần đây nhất";
 "Layout" = "Bố cục";
@@ -283,6 +287,7 @@
 "The local lyrics could not be read." = "Không đọc được lời bài hát cục bộ.";
 "This Year" = "Năm nay";
 "Title" = "Tiêu đề";
+"Top" = "Trên cùng";
 "Top Songs" = "Bài hát nghe nhiều nhất";
 "Total: %lld" = "Tổng cộng: %lld";
 "Track" = "Bản nhạc";

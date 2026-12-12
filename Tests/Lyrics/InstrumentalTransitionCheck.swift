@@ -228,6 +228,7 @@ private struct InstrumentalTransitionCheck {
         try expect(rows.allSatisfy { $0.animation(forKey: "lyrics-row-stagger") == nil },
                    "Reduce Motion must stop the scroll stagger")
         try await checkPlaybackClock(view, in: window, lyrics: phrases)
+        try checkCenteredInsets()
         try await checkUntimedScroll()
     }
 
@@ -385,10 +386,11 @@ private struct InstrumentalTransitionCheck {
             LyricsLine(id: $0, text: "Untimed lyric \($0)", start: nil, end: nil)
         })
         let topOverflow: CGFloat = 36
-        func panel(position: Double, autoScroll: Bool) -> some View {
+        func panel(position: Double, autoScroll: Bool, placement: UntimedLyricsPlacement = .init()) -> some View {
             LyricsPanel(document: document, position: { position }, playing: false, offset: 0, textSize: 1,
                         blur: false, highlighting: .progressive, automaticallyScrollsUntimedLyrics: autoScroll,
-                        seek: { _ in }, topOverflow: topOverflow, duration: 1)
+                        seek: { _ in }, topOverflow: topOverflow, duration: 1, bottomClearance: 52,
+                        untimedPlacement: placement)
                 .environment(\.scenePhase, .active)
                 .environment(\.colorScheme, .dark)
                 .background(.black)
@@ -420,21 +422,7 @@ private struct InstrumentalTransitionCheck {
             throw Failure(description: "Untimed lyrics did not scroll to \(fraction)")
         }
 
-        let startScroll = try await waitForScroll(to: 0)
-        let bounds = startScroll.convert(startScroll.bounds, to: host)
-        let bitmap = try require(host.bitmapImageRepForCachingDisplay(in: bounds), "Could not rasterize untimed lyrics")
-        host.cacheDisplay(in: bounds, to: bitmap)
-        let scale = CGFloat(bitmap.pixelsHigh) / bounds.height
-        let firstInk = (0..<bitmap.pixelsHigh).first { y in
-            stride(from: 0, to: bitmap.pixelsWide, by: 4).contains { x in
-                guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { return false }
-                return min(color.redComponent, color.greenComponent, color.blueComponent) >= 0.65
-            }
-        }
-        let firstY = CGFloat(try require(firstInk, "Untimed lyric ink was missing")) / scale
-        let anchor = (startScroll.contentSize.height + topOverflow) * 0.36 - topOverflow
-        try expect(abs(firstY - anchor) <= 18, "Untimed lyrics start at \(firstY) pt instead of the timed anchor at \(anchor) pt")
-
+        _ = try await waitForScroll(to: 0)
         host.rootView = panel(position: 0.25, autoScroll: true)
         _ = try await waitForScroll(to: 0.25)
         host.rootView = panel(position: 0.25, autoScroll: false)
@@ -450,8 +438,59 @@ private struct InstrumentalTransitionCheck {
                    "Disabling untimed auto-scroll must preserve the manually scrolled position after a seek")
         host.rootView = panel(position: 0.75, autoScroll: true)
         _ = try await waitForScroll(to: 0.75)
+
+        let placements: [(UntimedLyricsPlacement, CGFloat, CGFloat)] = [
+            (.init(), 120.96, 156.96),
+            (.init(firstLine: .top), 0, 156.96),
+            (.init(lastLine: .bottom), 120.96, 52),
+            (.init(firstLine: .top, lastLine: .bottom), 0, 52)
+        ]
+        for (placement, top, bottom) in placements {
+            for (position, edge, inset) in [(0.0, VerticalEdge.top, top), (1.0, .bottom, bottom)] {
+                host.rootView = panel(position: position, autoScroll: true, placement: placement)
+                let automatic = try await waitForScroll(to: position)
+                let origin = automatic.contentView.bounds.minY
+                try checkInkInset(edge, expected: inset, in: automatic, host: host)
+                host.rootView = panel(position: position, autoScroll: false, placement: placement)
+                let manual = try await waitForScroll(to: position)
+                try expect(abs(manual.contentView.bounds.minY - origin) < 1,
+                           "Disabling auto-scroll moved the \(edge) edge for \(placement)")
+                try checkInkInset(edge, expected: inset, in: manual, host: host)
+            }
+        }
+
         host.rootView = panel(position: 1, autoScroll: true)
-        _ = try await waitForScroll(to: 1)
+        window.setContentSize(NSSize(width: 460, height: 564))
+        let resized = try await waitForScroll(to: 1)
+        try checkInkInset(.bottom, expected: 216, in: resized, host: host)
+    }
+
+    private func checkCenteredInsets() throws {
+        let placement = UntimedLyricsPlacement()
+        let sizes: [(CGFloat, CGFloat, CGFloat)] = [(400, 120.96, 156.96), (564, 180, 216)]
+        for (height, top, bottom) in sizes {
+            let insets = placement.insets(viewportHeight: height, topOverflow: 36, bottomClearance: 52)
+            try expect(abs(insets.top - top) < 0.01 && abs(insets.bottom - bottom) < 0.01,
+                       "Center must use 36% of the full height including the title bar at \(height) pt")
+        }
+        let small = placement.insets(viewportHeight: 100, topOverflow: 0, bottomClearance: 52)
+        try expect(small.bottom == 52, "The centered last line must clear the playback controls")
+    }
+
+    private func checkInkInset(_ edge: VerticalEdge, expected: CGFloat, in scroll: NSScrollView, host: NSView) throws {
+        let bounds = scroll.convert(scroll.bounds, to: host)
+        let bitmap = try require(host.bitmapImageRepForCachingDisplay(in: bounds), "Could not rasterize untimed lyrics")
+        host.cacheDisplay(in: bounds, to: bitmap)
+        let scale = CGFloat(bitmap.pixelsHigh) / bounds.height
+        let distance = (0..<bitmap.pixelsHigh).first { offset in
+            let y = edge == .top ? offset : bitmap.pixelsHigh - 1 - offset
+            return stride(from: 0, to: bitmap.pixelsWide, by: 4).contains { x in
+                guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { return false }
+                return min(color.redComponent, color.greenComponent, color.blueComponent) >= 0.65
+            }
+        }
+        let inset = CGFloat(try require(distance, "Untimed lyric ink was missing")) / scale
+        try expect(abs(inset - expected) <= 18, "Untimed lyrics inset at \(edge) was \(inset) pt, expected \(expected) pt")
     }
 
     private func screenY(_ layer: CALayer, in view: TimedLyricsScrollView) -> CGFloat {

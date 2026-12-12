@@ -46,12 +46,14 @@
 "Backing vocals. Seeks to this line." = "Begleitgesang. Springt zu dieser Zeile.";
 "Bit Depth" = "Bittiefe";
 "Bitrate" = "Bitrate";
+"Bottom" = "Unten";
 "Browse Library" = "Mediathek öffnen";
 "Browsing" = "Navigation";
 "Bundle Version" = "Paketversion";
 "Cached Data" = "Daten im Cache";
 "Cancel" = "Abbrechen";
 "Card" = "Karte";
+"Center" = "Mitte";
 "Channels" = "Kanäle";
 "Cleanup Missing Files" = "Fehlende Dateien aus der Mediathek entfernen";
 "Clear" = "Leeren";
@@ -98,6 +100,7 @@
 "Filter Songs" = "Titel filtern";
 "Filters" = "Filter";
 "Find artists, albums, songs, and local lyrics." = "Suche nach Interpreten, Alben, Titeln und lokalen Liedtexten.";
+"First line" = "Erste Zeile";
 "Folder Order" = "Ordnerreihenfolge";
 "Folders" = "Ordner";
 "Force Full Scan" = "Vollständigen Scan starten";
@@ -128,6 +131,7 @@
 "Larger" = "Größer";
 "Last 30 Days" = "Letzte 30 Tage";
 "Last 7 Days" = "Letzte 7 Tage";
+"Last line" = "Letzte Zeile";
 "Last scanned" = "Zuletzt gescannt";
 "Last used" = "Zuletzt verwendet";
 "Layout" = "Anordnung";
@@ -283,6 +287,7 @@
 "The local lyrics could not be read." = "Der lokale Liedtext konnte nicht gelesen werden.";
 "This Year" = "Dieses Jahr";
 "Title" = "Name";
+"Top" = "Oben";
 "Top Songs" = "Meistgespielte Titel";
 "Total: %lld" = "Gesamt: %lld";
 "Track" = "Titel";

@@ -46,12 +46,14 @@
 "Backing vocals. Seeks to this line." = "Бэк-вокал. Перейти к этой строке.";
 "Bit Depth" = "Разрядность";
 "Bitrate" = "Битрейт";
+"Bottom" = "Снизу";
 "Browse Library" = "Открыть медиатеку";
 "Browsing" = "Просмотр";
 "Bundle Version" = "Версия пакета";
 "Cached Data" = "Данные в кэше";
 "Cancel" = "Отменить";
 "Card" = "Карточка";
+"Center" = "По центру";
 "Channels" = "Каналы";
 "Cleanup Missing Files" = "Убрать отсутствующие файлы";
 "Clear" = "Очистить";
@@ -98,6 +100,7 @@
 "Filter Songs" = "Фильтр песен";
 "Filters" = "Фильтры";
 "Find artists, albums, songs, and local lyrics." = "Ищите исполнителей, альбомы, песни и локальные тексты песен.";
+"First line" = "Первая строка";
 "Folder Order" = "Порядок папок";
 "Folders" = "Папки";
 "Force Full Scan" = "Запустить полное сканирование";
@@ -128,6 +131,7 @@
 "Larger" = "Больше";
 "Last 30 Days" = "Последние 30 дней";
 "Last 7 Days" = "Последние 7 дней";
+"Last line" = "Последняя строка";
 "Last scanned" = "Последняя проверка";
 "Last used" = "Последний открытый";
 "Layout" = "Компоновка";
@@ -283,6 +287,7 @@
 "The local lyrics could not be read." = "Не удалось прочитать локальный текст песни.";
 "This Year" = "Этот год";
 "Title" = "Название";
+"Top" = "Сверху";
 "Top Songs" = "Самые прослушиваемые песни";
 "Total: %lld" = "Всего: %lld";
 "Track" = "Трек";

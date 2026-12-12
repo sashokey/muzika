@@ -46,12 +46,14 @@
 "Backing vocals. Seeks to this line." = "伴唱。跳到这一句播放。";
 "Bit Depth" = "位深度";
 "Bitrate" = "比特率";
+"Bottom" = "底部";
 "Browse Library" = "浏览资料库";
 "Browsing" = "浏览";
 "Bundle Version" = "软件包版本";
 "Cached Data" = "缓存数据";
 "Cancel" = "取消";
 "Card" = "卡片";
+"Center" = "居中";
 "Channels" = "声道";
 "Cleanup Missing Files" = "清理缺失文件的记录";
 "Clear" = "清除";
@@ -98,6 +100,7 @@
 "Filter Songs" = "筛选歌曲";
 "Filters" = "筛选条件";
 "Find artists, albums, songs, and local lyrics." = "查找艺人、专辑、歌曲和本地歌词。";
+"First line" = "第一行";
 "Folder Order" = "文件夹顺序";
 "Folders" = "文件夹";
 "Force Full Scan" = "强制完整扫描";
@@ -128,6 +131,7 @@
 "Larger" = "较大";
 "Last 30 Days" = "过去30天";
 "Last 7 Days" = "过去7天";
+"Last line" = "最后一行";
 "Last scanned" = "上次扫描";
 "Last used" = "上次使用的视图";
 "Layout" = "布局";
@@ -283,6 +287,7 @@
 "The local lyrics could not be read." = "无法读取本地歌词。";
 "This Year" = "今年";
 "Title" = "标题";
+"Top" = "顶部";
 "Top Songs" = "最常播放的歌曲";
 "Total: %lld" = "总计：%lld";
 "Track" = "音轨";
