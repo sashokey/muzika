@@ -438,15 +438,11 @@ private struct LibraryPreferences: View {
                     }
                 }
                 .id(PreferencesItem.scanStatus)
-                if library.isScanning {
-                    if let progress = library.scanProgress {
-                        ProgressView(value: Double(progress.completedSources), total: Double(max(1, progress.totalSources))) {
-                            Text(library.isScanPaused ? String(localized: "Paused") : progress.currentSourceName ?? String(localized: "Scanning…"))
-                        } currentValueLabel: {
-                            Text("Files checked: \(progress.checkedFiles)")
-                        }
-                    } else {
-                        ProgressView("Scanning…")
+                if let progress = library.scanProgress {
+                    ProgressView(value: Double(progress.completedSources), total: Double(max(1, progress.totalSources))) {
+                        Text(library.isScanPaused ? String(localized: "Paused") : progress.currentSourceName ?? String(localized: "Scanning…"))
+                    } currentValueLabel: {
+                        Text("Files checked: \(progress.checkedFiles)")
                     }
                     HStack {
                         Button(library.isScanPaused ? String(localized: "Resume") : String(localized: "Pause")) {
