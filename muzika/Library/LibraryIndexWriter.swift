@@ -8,12 +8,14 @@ final class LibraryIndexWriter {
         let completedAt: Date?
         let issues: [LibraryScanIssue]
         let sidecars: LibrarySidecars?
+        var aliases: [String: AudioTrack.ID] = [:]
 
         func write(to url: URL) throws -> UUID {
             let revision = UUID()
             try LibraryIndexFile.write(.init(
                 version: 1, sources: sources, files: Array(files.values),
-                lastCompletedScan: completedAt, issues: issues, sidecars: sidecars, revision: revision
+                lastCompletedScan: completedAt, issues: issues, sidecars: sidecars, revision: revision,
+                aliases: aliases.isEmpty ? nil : aliases
             ), to: url)
             return revision
         }

@@ -30,6 +30,7 @@ final class LibraryStore {
     @ObservationIgnored private var sourceWatcher: LibrarySourceWatcher?
     @ObservationIgnored private var canWriteIndex = false
     @ObservationIgnored private var sidecars: LibrarySidecars?
+    @ObservationIgnored private var aliases: [String: AudioTrack.ID] = [:]
 
     var hasIndexedTracks: Bool { !files.isEmpty }
 
@@ -108,7 +109,7 @@ final class LibraryStore {
         guard canWriteIndex, !sources.isEmpty else { return }
         if scans.isSaving { persist() }
         scanError = initialError
-        await scans.run(sources, files: files, mode: mode) { report, control in
+        await scans.run(sources, files: files, aliases: aliases, mode: mode) { report, control in
             await finishScan(report, mode: mode, control: control)
         }
     }
@@ -126,13 +127,15 @@ final class LibraryStore {
         let catalogChanged = sources != scannedSources || files != indexedFiles
         let artworkChanged = !scannedSidecars.artwork.matches(sidecars?.artwork)
         let lyricsChanged = !scannedSidecars.lyrics.matches(sidecars?.lyrics)
-        let needsSnapshot = catalogChanged || artworkChanged || lyricsChanged || issues != scanIssues
+        let needsSnapshot = catalogChanged || artworkChanged || lyricsChanged || issues != scanIssues || aliases != report.aliases
         let change: LibraryIndexWriter.Change = needsSnapshot ? .catalog : (mode == .cleanup ? .none : .scanDate)
         if let summary = report.errors.summary { appendScanError(summary) }
         let contents = LibraryIndexWriter.Contents(sources: scannedSources, files: indexedFiles,
-                                                   completedAt: completedAt, issues: issues, sidecars: scannedSidecars)
+                                                   completedAt: completedAt, issues: issues, sidecars: scannedSidecars,
+                                                   aliases: report.aliases)
         let saved = await writer.enqueue(contents, change: change).value
         guard scans.isCurrent(control), currentIDs == Set(sources.map(\.id)), acceptWrite(saved) else { return }
+        aliases = report.aliases
         if catalogChanged {
             sources = scannedSources
             publish(indexedFiles)
@@ -161,7 +164,7 @@ final class LibraryStore {
 
     func indexTemporary(_ urls: [URL]) async -> [AudioTrack] {
         temporaryError = nil
-        let (records, errors) = await LibraryScanner.scanTemporary(urls, permanent: files)
+        let (records, errors) = await LibraryScanner.scanTemporary(urls, permanent: files, aliases: aliases)
         guard !Task.isCancelled else { return [] }
         temporaryError = errors.summary
         if records.contains(where: { temporaryFiles[$0.file.track.id] != nil }) {
@@ -291,6 +294,10 @@ final class LibraryStore {
                 if let revision = snapshot.revision { writer.restoreRevision(revision) }
                 sources = snapshot.sources
                 sidecars = snapshot.sidecars
+                aliases = snapshot.aliases ?? [:]
+                for file in snapshot.files where file.track.id != file.track.url.path {
+                    aliases[file.track.url.path] = file.track.id
+                }
                 lastCompletedScan = snapshot.lastCompletedScan
                 scanIssues = snapshot.issues ?? []
                 _ = checkUnavailableSources()
@@ -309,7 +316,7 @@ final class LibraryStore {
     private func persist() {
         guard canWriteIndex else { return }
         let contents = LibraryIndexWriter.Contents(sources: sources, files: files, completedAt: lastCompletedScan,
-                                                   issues: scanIssues, sidecars: sidecars)
+                                                   issues: scanIssues, sidecars: sidecars, aliases: aliases)
         let saving = writer.enqueue(contents, change: .catalog)
         Task { [weak self] in
             let result = await saving.value

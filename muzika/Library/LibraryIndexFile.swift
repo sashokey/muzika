@@ -9,6 +9,7 @@ nonisolated enum LibraryIndexFile {
         let issues: [LibraryScanIssue]?
         var sidecars: LibrarySidecars? = nil
         var revision: UUID? = nil
+        var aliases: [String: AudioTrack.ID]? = nil
     }
 
     private struct ScanDate: Codable {

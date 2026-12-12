@@ -39,14 +39,15 @@ final class LibraryScanCoordinator {
         else { change() }
     }
 
-    func run(_ sources: [LibrarySource], files: [AudioTrack.ID: IndexedAudioFile], mode: LibraryScanMode,
+    func run(_ sources: [LibrarySource], files: [AudioTrack.ID: IndexedAudioFile],
+             aliases: [String: AudioTrack.ID] = [:], mode: LibraryScanMode,
              publish: (LibraryScanReport, LibraryScanControl) async -> Void) async {
         stop()
         let control = LibraryScanControl()
         current = control
         progress = LibraryScanProgress(totalSources: sources.count)
         let task = Task.detached(priority: .utility) { [weak self] in
-            await LibraryScanner.scan(sources, reusing: files, mode: mode, control: control) { [weak self] value in
+            await LibraryScanner.scan(sources, reusing: files, aliases: aliases, mode: mode, control: control) { [weak self] value in
                 await self?.updateProgress(value, for: control)
             }
         }

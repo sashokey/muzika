@@ -16,6 +16,7 @@ enum CatalogChecks {
               errors.isOffline(file.path) && !errors.isOffline(root.appending(path: "offline-ab/song.flac").path),
               "Offline matches must respect path boundaries")
         try await failedMetadataRead(root, check)
+        try await reusedLocation(root, check)
         try await renamedSource(root, check)
         try await nestedRename(root, parentFirst: true, check)
         try await nestedRename(root, parentFirst: false, check)
@@ -74,6 +75,36 @@ enum CatalogChecks {
         try FileManager.default.moveItem(at: f.audio, to: root.appending(path: "removed.flac"))
         await f.library.rescan()
         check(f.playback.queue.isEmpty, "A removed file remained queued without a window")
+    }
+
+    private static func reusedLocation(_ root: URL, _ check: Check) async throws {
+        let f = try Fixture(root, name: "reused")
+        await f.library.addSource(f.directory)
+        let old = f.library.tracks[0]
+        f.state.history.listened(old, seconds: 1)
+        let moved = root.appending(path: "moved", directoryHint: .isDirectory)
+        try FileManager.default.moveItem(at: f.directory, to: moved)
+        await f.library.rescan()
+        try FileManager.default.createDirectory(at: f.directory, withIntermediateDirectories: false)
+        try f.original.write(to: f.audio)
+        let opened = await f.library.indexTemporary([f.audio])[0]
+        f.playback.addToQueue([opened], next: false)
+        let entry = f.playback.currentEntryID
+        f.library.removeSource(f.library.sources[0])
+        f.library.flush()
+        let cold = LibraryStore(storageURL: f.index)
+        let coldOpened = await cold.indexTemporary([f.audio])
+        check(coldOpened.first?.id == opened.id, "Removing a moved source recycled its ID after restart")
+        await f.library.addSource(f.directory)
+        check(f.library.sessionTracks.count == 1 && f.playback.current?.isTemporary == false,
+              "The same URL was kept twice after promotion")
+        check(f.state.history.recent(in: f.library.sessionTracks).isEmpty,
+              "An unrelated file inherited the moved song's history")
+        let restored = PlaybackController(library: LibraryStore(storageURL: f.index), defaults: f.defaults, mode: .offline)
+        restored.restore()
+        check(restored.queue.count == 1 && restored.currentEntryID == entry && restored.current?.id == opened.id,
+              "A promoted temporary occurrence was lost on restart")
+        f.state.history.flush()
     }
 
     private static func renamedSource(_ root: URL, _ check: Check) async throws {

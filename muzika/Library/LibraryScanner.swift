@@ -63,6 +63,7 @@ nonisolated struct LibrarySidecars: Codable, Sendable {
 }
 
 nonisolated struct LibraryScanReport: Sendable {
+    var aliases: [String: AudioTrack.ID] = [:]
     var sources: [LibrarySource] = []
     var files: [String: IndexedAudioFile] = [:]
     var sidecars = LibrarySidecars()
@@ -221,11 +222,10 @@ private nonisolated struct OpenedSource {
 }
 
 private nonisolated struct ScannedFiles {
-    private let byID: [AudioTrack.ID: IndexedAudioFile]
+    let identity: TrackIdentity
     let byPath: [String: IndexedAudioFile]
 
-    init(_ files: [AudioTrack.ID: IndexedAudioFile], sources: [OpenedSource] = []) {
-        byID = files
+    init(_ files: [AudioTrack.ID: IndexedAudioFile], aliases: [String: AudioTrack.ID], sources: [OpenedSource] = []) {
         let moves = sources.filter { $0.original.path != $0.source.url.path }
             .sorted { $0.original.path.count > $1.original.path.count }
         var located: [String: IndexedAudioFile] = [:]
@@ -244,12 +244,7 @@ private nonisolated struct ScannedFiles {
             )
         }
         byPath = located
-    }
-
-    func newID(for path: String) -> AudioTrack.ID {
-        var candidate = path
-        while byID[candidate] != nil { candidate = "file:" + candidate }
-        return candidate
+        identity = TrackIdentity(remembering: aliases, locations: located)
     }
 }
 
@@ -259,6 +254,7 @@ nonisolated enum LibraryScanner {
     static func scan(
         _ sources: [LibrarySource],
         reusing previous: [String: IndexedAudioFile],
+        aliases: [String: AudioTrack.ID] = [:],
         mode: LibraryScanMode = .index,
         musicAccess: MusicLibraryAccess = .currentUser,
         control: LibraryScanControl = LibraryScanControl(),
@@ -266,7 +262,8 @@ nonisolated enum LibraryScanner {
     ) async -> LibraryScanReport {
         var report = LibraryScanReport()
         let opened = sources.map { OpenedSource($0, access: musicAccess) }
-        let catalog = ScannedFiles(previous, sources: opened)
+        let catalog = ScannedFiles(previous, aliases: aliases, sources: opened)
+        report.aliases = catalog.identity.aliases
         var seenPaths: Set<String> = []
         var readableRoots: [URL] = []
         var protectedRoots: [URL] = []
@@ -299,7 +296,8 @@ nonisolated enum LibraryScanner {
                     let path = candidate.url.path
                     guard source.url.containsFile(atPath: path), seenPaths.insert(path).inserted else { continue }
                     let prior = catalog.byPath[path]
-                    let id = prior?.track.id ?? catalog.newID(for: path)
+                    let id = prior?.track.id ?? catalog.identity.id(for: path)
+                    if id != path { report.aliases[path] = id }
                     if mode == .cleanup {
                         report.files[id] = prior
                     } else {
@@ -373,9 +371,10 @@ nonisolated enum LibraryScanner {
     static func scanTemporary(
         _ urls: [URL],
         permanent: [String: IndexedAudioFile],
+        aliases: [String: AudioTrack.ID] = [:],
         musicAccess: MusicLibraryAccess = .currentUser
     ) async -> ([TemporaryAudioFile], LibraryReadErrors) {
-        let catalog = ScannedFiles(permanent)
+        let catalog = ScannedFiles(permanent, aliases: aliases)
         var files: [TemporaryAudioFile] = []
         var errors = LibraryReadErrors()
         var seen: Set<String> = []
@@ -407,7 +406,7 @@ nonisolated enum LibraryScanner {
                     if let permanentFile = catalog.byPath[id] {
                         file = permanentFile
                     } else {
-                        file = try await indexed(candidate, id: catalog.newID(for: id), previous: nil,
+                        file = try await indexed(candidate, id: catalog.identity.id(for: id), previous: nil,
                                                  addedAt: openedAt, isTemporary: true)
                     }
                     files.append(TemporaryAudioFile(file: file, lease: lease))
