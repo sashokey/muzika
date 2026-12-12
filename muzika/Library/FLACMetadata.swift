@@ -5,6 +5,11 @@ nonisolated struct FLACMetadata {
     var artwork: Data?
     var bitsPerSample: Int?
 
+    func repeatedValues(for tag: String) -> [String]? {
+        guard let values = comments[tag], values.count > 1 else { return nil }
+        return values
+    }
+
     subscript(tag: String) -> String? {
         switch tag {
         case "ARTIST", "ALBUMARTIST", "GENRE": comments[tag]?.joined(separator: ", ")

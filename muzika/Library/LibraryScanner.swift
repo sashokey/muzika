@@ -349,7 +349,12 @@ private nonisolated struct ScannedFiles {
 }
 
 nonisolated enum LibraryScanner {
-    private static let metadataVersion = 3
+    private static let metadataVersion = 4
+
+    private static func canReuseMetadata(_ file: IndexedAudioFile) -> Bool {
+        if file.metadataVersion == metadataVersion { return true }
+        return file.metadataVersion == 3 && file.track.audioCodec != .flac
+    }
 
     static func scan(
         _ sources: [LibrarySource],
@@ -615,7 +620,7 @@ nonisolated enum LibraryScanner {
         isTemporary: Bool,
         force: Bool = false
     ) async throws -> IndexedAudioFile {
-        if !force, let previous, previous.metadataVersion == metadataVersion,
+        if !force, let previous, canReuseMetadata(previous),
            let stamp = candidate.stamp, stamp == previous.stamp {
             return previous
         }

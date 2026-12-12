@@ -9,6 +9,7 @@ struct ListeningEvent: Codable, Identifiable, Sendable, Equatable {
     let artist: String
     var seconds: Double
     var started: Bool
+    var artistNames: [String]? = nil
 }
 
 struct ListeningSummary {
@@ -124,9 +125,11 @@ final class HistoryStore {
             newOccurrence = false
         } else {
             let date = pendingStart?.id == track.id ? pendingStart?.date ?? .now : .now
+            let names = track.creditedArtists
             event = ListeningEvent(
                 trackID: track.id, timestamp: date, title: track.title, artist: track.artistCredit,
-                seconds: seconds, started: true
+                seconds: seconds, started: true,
+                artistNames: names.count > 1 || track.artistCredit.contains(",") ? names : nil
             )
             events.append(event)
             currentEventIndex = events.indices.last
@@ -237,14 +240,53 @@ final class HistoryStore {
 
     func summarize(since: Date? = nil) -> ListeningSummary {
         let plays = events(since: since)
-        let credits = Set(plays.map(\.artist))
-        let artists = Set(credits.lazy.flatMap(AudioTrack.artistNames).map(AudioTrack.artistKey))
         return ListeningSummary(
             count: plays.filter(\.started).count,
             seconds: plays.reduce(0) { $0 + $1.seconds },
             trackCount: Set(plays.map(\.trackID)).count,
-            artistCount: artists.count
+            artistCount: Self.artistCount(in: plays)
         )
+    }
+
+    private static func artistCount(in plays: [ListeningEvent]) -> Int {
+        var names = Set<String>()
+        var unstructured = Set<String>()
+        for play in plays {
+            if let artists = play.artistNames { names.formUnion(artists) }
+            else { unstructured.insert(play.artist) }
+        }
+        var ambiguous: [String] = []
+        for credit in unstructured {
+            for name in AudioTrack.artistNames(credit) {
+                if name.contains(",") { ambiguous.append(name) }
+                else { names.insert(name) }
+            }
+        }
+        let known = Set(names.map(AudioTrack.artistKey).filter { !$0.isEmpty })
+        guard !ambiguous.isEmpty else { return known.count }
+        let longest = known.lazy.map(\.utf8.count).max() ?? 0
+        var keys = known
+        for name in ambiguous {
+            let key = AudioTrack.artistKey(name)
+            if !Self.isKnownList(key, names: known, longest: longest) { keys.insert(key) }
+        }
+        return keys.count
+    }
+
+    private static func isKnownList(_ credit: String, names: Set<String>, longest: Int) -> Bool {
+        let parts = credit.split(separator: ",", omittingEmptySubsequences: false)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+        var boundaries: Set<Int> = [0]
+        for start in parts.indices where boundaries.contains(start) {
+            var candidate = ""
+            for index in start..<parts.count {
+                if index > start { candidate += ", " }
+                candidate += parts[index]
+                if candidate.utf8.count > longest { break }
+                if names.contains(candidate) { boundaries.insert(index + 1) }
+            }
+        }
+        return boundaries.contains(parts.count)
     }
 
     @discardableResult

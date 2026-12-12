@@ -6,6 +6,7 @@ enum MetadataChecks {
         let directory = root.resolvingSymlinksInPath().appending(path: "metadata", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         try await checkRepeatedComments(in: directory)
+        try await checkArtistBoundaries(in: directory)
         try await checkAU(in: directory)
         try checkCodecPolicy()
     }
@@ -44,6 +45,84 @@ enum MetadataChecks {
         let recovered = try await AudioFileMetadata.read(other, addedAt: .now, isTemporary: false)
         ArchitectureCheck.require(BrowseGroup.artistCredits(recovered) == ["Jazz", "Rock"],
                                   "One invalid UTF-8 comment hid later valid credits")
+    }
+
+    private static func checkArtistBoundaries(in directory: URL) async throws {
+        let album = directory.appending(path: "artists", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: album, withIntermediateDirectories: false)
+        let band = "Earth, Wind & Fire"
+        let duo = "Simon & Garfunkel"
+        let cases: [(String, [String])] = [
+            ("ZkxhQwAAACIEAAQAAAAOAAAQCsRC8AAABAAAAAAAAAAAAAAAAAAAAAAAhAAAJQAAAAABAAAAGQAAAEFSVElTVD1FYXJ0aCwgV2luZCAmIEZpcmX/+KkYAAcAAAAAAAB2Rg==", [band]),
+            ("ZkxhQwAAACIEAAQAAAAOAAAQCsRC8AAABAAAAAAAAAAAAAAAAAAAAAAAhAAAQQAAAAACAAAAGQAAAEFSVElTVD1FYXJ0aCwgV2luZCAmIEZpcmUYAAAAQVJUSVNUPVNpbW9uICYgR2FyZnVua2Vs//ipGAAHAAAAAAAAdkY=", [band, duo]),
+            ("ZkxhQwAAACIEAAQAAAAOAAAQCsRC8AAABAAAAAAAAAAAAAAAAAAAAAAAhAAATAAAAAACAAAAHgAAAEFMQlVNQVJUSVNUPUVhcnRoLCBXaW5kICYgRmlyZR4AAABBTEJVTSBBUlRJU1Q9U2ltb24gJiBHYXJmdW5rZWz/+KkYAAcAAAAAAAB2Rg==", [band, duo]),
+            ("ZkxhQwAAACIEAAQAAAAOAAAQCsRC8AAABAAAAAAAAAAAAAAAAAAAAAAAhAAAIgAAAAABAAAAFgAAAEFSVElTVD1BbGljZSBmZWF0LiBCb2L/+KkYAAcAAAAAAAB2Rg==", ["Alice", "Bob"]),
+            ("ZkxhQwAAACIEAAQAAAAOAAAQCsRC8AAABAAAAAAAAAAAAAAAAAAAAAAAhAAALgAAAAACAAAADAAAAEFSVElTVD1FYXJ0aBIAAABBUlRJU1Q9V2luZCAmIEZpcmX/+KkYAAcAAAAAAAB2Rg==", ["Earth", "Wind & Fire"])
+        ]
+        let historyFile = directory.appending(path: "credits.json")
+        let history = HistoryStore(file: historyFile, defaults: MemoryDefaults())
+        var failures: [String] = []
+        for (index, item) in cases.enumerated() {
+            let file = album.appending(path: "\(index).flac")
+            guard let data = Data(base64Encoded: item.0) else { throw CocoaError(.fileReadCorruptFile) }
+            try data.write(to: file)
+            let track = try await AudioFileMetadata.read(file, addedAt: .now, isTemporary: false)
+            history.listened(track, seconds: 1)
+            if BrowseGroup.artistCredits(track) != item.1 { failures.append("FLAC \(index) split a name or lost a tag") }
+            if index == 0 && history.summarize().artistCount != 1 { failures.append("One band counted as \(history.summarize().artistCount)") }
+        }
+        history.flush()
+        let read = HistoryStore(file: historyFile, defaults: MemoryDefaults())
+        if read.summarize().artistCount != 6 { failures.append("History lost credit boundaries after reopening") }
+        let index = directory.appending(path: "artists.json")
+        let priorURL = album.appending(path: "1.flac")
+        let priorStamp = LibraryFileStamp(try priorURL.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey, .fileIdentifierKey]))
+        let prior = IndexedAudioFile(track: sample("FLAC", url: priorURL), stamp: priorStamp, metadataVersion: 3)
+        try LibraryIndexFile.write(.init(version: 1, sources: [LibrarySource(url: album)], files: [prior],
+                                         lastCompletedScan: .distantPast, issues: []), to: index)
+        let library = LibraryStore(storageURL: index)
+        await library.rescan()
+        let restored = LibraryStore(storageURL: index)
+        let groups = BrowseGroup.artists(restored.tracks)
+        let sameLabel = restored.tracks.filter { $0.artist == band }
+        let albums = BrowseGroup.albums(sameLabel)
+        if sameLabel.count != 2 || Set(albums.map(\.route)).count != 2 {
+            failures.append("Identical album labels with different artist tags shared one destination")
+        }
+        var collaboration = sample("FLAC")
+        collaboration.artistTags = ["Alice feat. Bob", duo]
+        if BrowseGroup.artistCredits(collaboration) != ["Alice", "Bob", duo] {
+            failures.append("Repeated artist tags hid a featured artist")
+        }
+        if Set(groups.map(\.title)) != [band, duo, "Alice", "Bob", "Earth", "Wind & Fire"] ||
+            groups.first(where: { $0.title == band })?.tracks.count != 3 ||
+            restored.matchingTracks("Garfunkel").count != 2 {
+            failures.append("Index, grouping and search disagree on the artist names")
+        }
+        let legacy = directory.appending(path: "legacy-artists.json")
+        let events = [band, duo, "Alice", "Bob", "Álice, Bob", "ALICE ft. Bob", ""].map {
+            ListeningEvent(trackID: $0, timestamp: .now, title: $0, artist: $0, seconds: 1, started: true)
+        }
+        try JSONEncoder().encode(events).write(to: legacy)
+        let old = HistoryStore(file: legacy, defaults: MemoryDefaults())
+        if old.summarize().artistCount != 4 { failures.append("Legacy groups, collaborations or empty credits were miscounted") }
+        let combined = ListeningEvent(trackID: "duet", timestamp: .now, title: "", artist: "\(band), \(duo)",
+                                      seconds: 1, started: true)
+        let mixedFile = directory.appending(path: "mixed-list.json")
+        try JSONEncoder().encode([combined]).write(to: mixedFile)
+        let mixed = HistoryStore(file: mixedFile, defaults: MemoryDefaults())
+        guard let pair = restored.tracks.first(where: { $0.url.lastPathComponent == "1.flac" }) else {
+            throw CocoaError(.fileReadNoSuchFile)
+        }
+        mixed.listened(pair, seconds: 1)
+        mixed.flush()
+        if HistoryStore(file: mixedFile, defaults: MemoryDefaults()).summarize().artistCount != 2 {
+            failures.append("Legacy list split a confirmed band at its internal comma")
+        }
+        if !failures.isEmpty {
+            FileHandle.standardError.write(Data((failures.joined(separator: "\n") + "\n").utf8))
+            exit(1)
+        }
     }
 
     private static func checkAU(in directory: URL) async throws {

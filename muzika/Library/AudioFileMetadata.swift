@@ -82,7 +82,9 @@ nonisolated enum AudioFileMetadata {
             addedAt: addedAt,
             isTemporary: isTemporary,
             trackTotal: positiveTag(flac?["TRACKTOTAL"] ?? flac?["TOTALTRACKS"]) ?? track.total ?? nativeTrack.total ?? fileTrack.total,
-            discTotal: positiveTag(flac?["DISCTOTAL"] ?? flac?["TOTALDISCS"]) ?? disc.total ?? nativeDisc.total
+            discTotal: positiveTag(flac?["DISCTOTAL"] ?? flac?["TOTALDISCS"]) ?? disc.total ?? nativeDisc.total,
+            artistTags: flac?.repeatedValues(for: "ARTIST"),
+            albumArtistTags: flac?.repeatedValues(for: "ALBUMARTIST")
         )
     }
 

@@ -32,6 +32,8 @@ nonisolated struct AudioTrack: Identifiable, Codable, Hashable, Sendable {
     var isTemporary: Bool
     var trackTotal: Int? = nil
     var discTotal: Int? = nil
+    var artistTags: [String]? = nil
+    var albumArtistTags: [String]? = nil
 
     func identified(as id: String, at url: URL) -> Self {
         var track = self
@@ -41,7 +43,10 @@ nonisolated struct AudioTrack: Identifiable, Codable, Hashable, Sendable {
     }
 
     var albumKey: AudioAlbumKey {
-        AudioAlbumKey(title: Self.artistKey(album), artist: Self.artistKey(albumArtist.isEmpty ? artist : albumArtist))
+        let tags = albumArtist.isEmpty ? artistTags : albumArtistTags
+        let owner = tags?.map(Self.artistKey).joined(separator: "\u{1F}")
+            ?? Self.artistKey(albumArtist.isEmpty ? artist : albumArtist)
+        return AudioAlbumKey(title: Self.artistKey(album), artist: owner)
     }
 
     var audioCodec: AudioCodec { AudioCodec(storedName: codec) }
@@ -70,11 +75,16 @@ nonisolated struct AudioTrack: Identifiable, Codable, Hashable, Sendable {
     }
 
     private static let artistSeparator = try! NSRegularExpression(
-        pattern: #"\s*(?:,|;|&)\s*|\s+x\s+|\s+(?:feat(?:uring|ured|ure)?|ft|with)\.?(?=\s|$)\s*"#,
+        pattern: #"\s*;\s*|\s+x\s+|\s+(?:feat(?:uring|ured|ure)?|ft|with)\.?(?=\s|$)\s*"#,
         options: .caseInsensitive
     )
 
     var artistCredit: String { artist.isEmpty ? albumArtist : artist }
+
+    var creditedArtists: [String] {
+        let tags = artist.isEmpty ? albumArtistTags : artistTags
+        return tags?.flatMap(Self.artistNames) ?? Self.artistNames(artistCredit)
+    }
 
     static func artistNames(_ value: String) -> [String] {
         let value = value.trimmingCharacters(in: .whitespacesAndNewlines)

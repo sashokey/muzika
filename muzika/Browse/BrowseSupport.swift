@@ -198,7 +198,7 @@ nonisolated struct BrowseGroup: Identifiable, Sendable {
     }
 
     static func artistCredits(_ track: AudioTrack) -> [String] {
-        AudioTrack.artistNames(track.artistCredit)
+        track.creditedArtists
     }
 
     static func recentAlbumRepresentatives(_ tracks: [AudioTrack]) -> [AudioTrack] {
