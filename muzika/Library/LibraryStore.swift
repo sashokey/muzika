@@ -167,17 +167,23 @@ final class LibraryStore {
         temporaryError = nil
         let previous = files
         let (records, errors) = await LibraryScanner.scanTemporary(urls, permanent: previous, aliases: aliases)
+        while scans.isSaving {
+            await withCheckedContinuation { continuation in
+                scans.afterPublication { continuation.resume() }
+            }
+        }
         guard !Task.isCancelled else { return [] }
         temporaryError = errors.summary
-        var refreshed = files
+        var updates: [AudioTrack.ID: IndexedAudioFile] = [:]
         for record in records where !record.file.track.isTemporary {
             let id = record.file.track.id
             if let old = previous[id], old == files[id], old != record.file {
-                refreshed[id] = record.file
+                updates[id] = record.file
+                scans.recordReplacement(record.file)
             }
         }
-        if refreshed != files {
-            publish(refreshed)
+        if !updates.isEmpty {
+            publish(files.merging(updates) { _, replacement in replacement })
             persist()
         }
         if records.contains(where: { temporaryFiles[$0.file.track.id] != nil }) {

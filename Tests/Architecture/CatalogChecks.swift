@@ -18,6 +18,7 @@ enum CatalogChecks {
         try await failedMetadataRead(root, check)
         try await reusedLocation(root, check)
         try await openReplacement(root, check)
+        try await openDuringCleanup(root, check)
         try await renamedSource(root, check)
         try await nestedRename(root, parentFirst: true, check)
         try await nestedRename(root, parentFirst: false, check)
@@ -86,6 +87,23 @@ enum CatalogChecks {
         try FileManager.default.moveItem(at: f.audio, to: root.appending(path: "absent.flac"))
         await f.library.cleanupMissingFiles()
         check(f.library.scanIssues.isEmpty, "Cleanup retained a removed file issue")
+    }
+
+    private static func openDuringCleanup(_ root: URL, _ check: Check) async throws {
+        let f = try Fixture(root, name: "open-during-cleanup")
+        await f.library.addSource(f.directory)
+        let tests = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        let full = try Data(contentsOf: tests.appending(path: "Playback/Fixtures/Full.flac"))
+        let cleanup = Task.immediate { @MainActor in await f.library.cleanupMissingFiles() }
+        f.library.pauseScan()
+        try full.write(to: f.audio, options: .atomic)
+        let opened = await f.library.indexTemporary([f.audio])
+        f.library.resumeScan()
+        await cleanup.value
+        f.library.flush()
+        check(opened.first?.duration == 12 && f.library.tracks.first?.duration == 12 &&
+              LibraryStore(storageURL: f.index).tracks.first?.duration == 12,
+              "Concurrent cleanup reverted an explicitly refreshed file")
     }
 
     private static func openReplacement(_ root: URL, _ check: Check) async throws {

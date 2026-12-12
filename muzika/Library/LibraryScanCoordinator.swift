@@ -13,6 +13,7 @@ final class LibraryScanCoordinator {
     @ObservationIgnored private var delay: Task<Void, Never>?
     @ObservationIgnored private var pending: (@MainActor () async -> Void)?
     @ObservationIgnored private var deferredChanges: [@MainActor () -> Void] = []
+    @ObservationIgnored private var replacements: [AudioTrack.ID: IndexedAudioFile] = [:]
 
     func pause() {
         guard let current, !isSaving else { return }
@@ -39,6 +40,10 @@ final class LibraryScanCoordinator {
         else { change() }
     }
 
+    func recordReplacement(_ file: IndexedAudioFile) {
+        if isScanning { replacements[file.track.id] = file }
+    }
+
     func run(_ sources: [LibrarySource], files: [AudioTrack.ID: IndexedAudioFile],
              aliases: [String: AudioTrack.ID] = [:], priorIssues: [LibraryScanIssue] = [], mode: LibraryScanMode,
              publish: (LibraryScanReport, LibraryScanControl) async -> Void) async {
@@ -61,7 +66,10 @@ final class LibraryScanCoordinator {
             control.resume()
         }
         guard isCurrent(control) else { return }
-        if let report, !Task.isCancelled {
+        if var report, !Task.isCancelled {
+            for (id, file) in replacements where report.files[id] == files[id] {
+                report.files[id] = file
+            }
             isSaving = true
             await publish(report, control)
         }
@@ -93,6 +101,7 @@ final class LibraryScanCoordinator {
         resume()
         current = nil
         isSaving = false
+        replacements.removeAll()
         progress = nil
         let changes = deferredChanges
         deferredChanges.removeAll()
