@@ -14,6 +14,10 @@ enum NativeActionsCheck {
         host.layoutSubtreeIfNeeded()
         guard !window.isVisible, !window.isKeyWindow else { throw Failure.unexpectedWindow }
         try checkKeyboard()
+        let bands = ArtworkSpectrumBadge.bands(from: [0, 0.1, 0.5, 1, .nan])
+        guard bands.count == 5, bands[0] == bands[4], bands[2] > bands[1], bands[3] == 1 else {
+            throw Failure.spectrum
+        }
         try checkRecycling()
         let library = LibraryStore(storageURL: root.appending(path: "card.json"))
         let playback = PlaybackController(library: library, defaults: MemoryDefaults(), mode: .offline)
@@ -80,6 +84,6 @@ enum NativeActionsCheck {
     }
 
     private enum Failure: Error {
-        case unexpectedWindow, opaqueTitlebar, menu, playNext, append, reuse, release, keyboard
+        case unexpectedWindow, opaqueTitlebar, menu, playNext, append, reuse, release, keyboard, spectrum
     }
 }

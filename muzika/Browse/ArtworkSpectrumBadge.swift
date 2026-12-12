@@ -82,8 +82,8 @@ struct ArtworkSpectrumBadge: View {
             .environment(\.layoutDirection, .leftToRight)
     }
 
-    static func bands(from spectrum: [Float], count: Int = 5) -> [CGFloat] {
-        guard !spectrum.isEmpty else { return count == 5 ? idleLevels : silentLevels }
+    static func bands(from spectrum: [Float]) -> [CGFloat] {
+        let count = idleLevels.count
         return (0..<count).map { band in
             let start = spectrum.count * band / count
             let end = spectrum.count * (band + 1) / count
