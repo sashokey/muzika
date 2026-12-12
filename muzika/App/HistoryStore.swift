@@ -147,6 +147,24 @@ final class HistoryStore {
         return recentTrackIDs.compactMap { available[$0] }
     }
 
+    enum Timeline {
+        case empty
+        case unavailable
+        case songs([AudioTrack])
+        case plays([ListeningEvent])
+    }
+
+    func timeline(in library: [AudioTrack], grid: Bool) -> Timeline {
+        guard !recentTrackIDs.isEmpty else { return .empty }
+        if grid {
+            let songs = recent(in: library)
+            return songs.isEmpty ? .unavailable : .songs(songs)
+        }
+        let availableIDs = Set(library.map(\.id))
+        let plays = events.reversed().filter { availableIDs.contains($0.trackID) }
+        return plays.isEmpty ? .unavailable : .plays(plays)
+    }
+
     func homeSections(in library: [AudioTrack]) -> (recent: [AudioTrack], repeated: [AudioTrack], hasHistory: Bool) {
         let available = Dictionary(library.enumerated().map { ($0.element.id, $0) }, uniquingKeysWith: { first, _ in first })
         let recent = recentTrackIDs.compactMap { available[$0]?.element }

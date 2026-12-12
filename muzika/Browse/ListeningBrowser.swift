@@ -190,18 +190,16 @@ struct ListeningBrowser: View {
 
     @ViewBuilder
     private var timeline: some View {
-        let available = library.sessionTracks
-        let availableIDs = Set(available.map(\.id))
-        let events = history.events.reversed().filter { availableIDs.contains($0.trackID) }
-        if history.events.isEmpty {
+        switch history.timeline(in: library.sessionTracks, grid: preferences?.historyGrid == true) {
+        case .empty:
             BrowseEmpty(title: "No Listening History", symbol: "clock.arrow.circlepath")
                 .padding(.top, 22)
-        } else if events.isEmpty {
+        case .unavailable:
             BrowseEmpty(title: "No Available Songs", symbol: "clock.arrow.circlepath").padding(.top, 22)
-        } else if preferences?.historyGrid == true {
-            BrowseSongGrid(library: library, tracks: history.recent(in: available), playback: playback)
+        case .songs(let recent):
+            BrowseSongGrid(library: library, tracks: recent, playback: playback)
                 .padding(.bottom, 20)
-        } else {
+        case .plays(let events):
             LazyVStack(alignment: .leading, spacing: 0) {
                 ForEach(events) { event in
                     if let track = library.track(id: event.trackID) {

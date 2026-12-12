@@ -1,5 +1,7 @@
 import Foundation
 import SQLite3
+import Observation
+import Synchronization
 
 @MainActor
 enum HistoryChecks {
@@ -7,7 +9,33 @@ enum HistoryChecks {
         try checkUnreadableLegacy(root)
         try await checkBusyJournal(root)
         try checkArtistCount(root)
+        checkTimelineObservation(root)
         checkRepeatRanking()
+    }
+
+    private static func checkTimelineObservation(_ root: URL) {
+        let history = HistoryStore(file: root.appending(path: "grid-history.json"), defaults: MemoryDefaults())
+        let song = ArchitectureCheck.track("first")
+        let next = ArchitectureCheck.track("second")
+        let songs = [song, next]
+        history.listened(song, seconds: 1)
+        let grid = Mutex(false)
+        let list = Mutex(false)
+        withObservationTracking {
+            _ = history.timeline(in: songs, grid: true)
+        } onChange: { grid.withLock { $0 = true } }
+        withObservationTracking {
+            _ = history.timeline(in: songs, grid: false)
+        } onChange: { list.withLock { $0 = true } }
+        history.listened(song, seconds: 1)
+        ArchitectureCheck.require(!grid.withLock { $0 } && list.withLock { $0 }, "Progress refreshed the grid or missed list updates")
+        history.started(next)
+        history.listened(next, seconds: 1)
+        ArchitectureCheck.require(grid.withLock { $0 }, "A new play did not refresh the grid")
+        guard case .songs(let recent) = history.timeline(in: songs, grid: true),
+              case .unavailable = history.timeline(in: [], grid: true) else { fatalError("Missing timeline state") }
+        ArchitectureCheck.require(recent == [next, song], "Grid lost recent ordering")
+        history.flush()
     }
 
     private static func checkArtistCount(_ root: URL) throws {
