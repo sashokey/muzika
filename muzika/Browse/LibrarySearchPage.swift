@@ -335,7 +335,7 @@ struct LibrarySearchPage: View {
         switch item.kind {
         case .artist:
             return library.tracks.contains { track in
-                BrowseGroup.artistNames(track.artist.isEmpty ? track.albumArtist : track.artist)
+                BrowseGroup.artistCredits(track)
                     .contains { AudioTrack.artistKey($0) == item.key }
             }
         case .album:

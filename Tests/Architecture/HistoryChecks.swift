@@ -6,7 +6,18 @@ enum HistoryChecks {
     static func run(_ root: URL) async throws {
         try checkUnreadableLegacy(root)
         try await checkBusyJournal(root)
+        try checkArtistCount(root)
         checkRepeatRanking()
+    }
+
+    private static func checkArtistCount(_ root: URL) throws {
+        let file = root.appending(path: "artist-history.json")
+        let plays = ["Alice", "Bob", "Álice, Bob", "ALICE feat. Bob"].map { name in
+            ListeningEvent(trackID: name, timestamp: .now, title: name, artist: name, seconds: 1, started: true)
+        }
+        try JSONEncoder().encode(plays).write(to: file)
+        let history = HistoryStore(file: file, defaults: MemoryDefaults())
+        ArchitectureCheck.require(history.summarize().artistCount == 2, "Collaborations counted as extra artists")
     }
 
     private static func checkBusyJournal(_ root: URL) async throws {

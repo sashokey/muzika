@@ -69,6 +69,26 @@ nonisolated struct AudioTrack: Identifiable, Codable, Hashable, Sendable {
             .joined(separator: " · ")
     }
 
+    private static let artistSeparator = try! NSRegularExpression(
+        pattern: #"\s*(?:,|;|&)\s*|\s+x\s+|\s+(?:feat(?:uring|ured|ure)?|ft|with)\.?(?=\s|$)\s*"#,
+        options: .caseInsensitive
+    )
+
+    var artistCredit: String { artist.isEmpty ? albumArtist : artist }
+
+    static func artistNames(_ value: String) -> [String] {
+        let value = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        var start = value.startIndex
+        var names: [String] = []
+        for match in artistSeparator.matches(in: value, range: NSRange(value.startIndex..., in: value)) {
+            guard let range = Range(match.range, in: value) else { continue }
+            if start < range.lowerBound { names.append(String(value[start..<range.lowerBound])) }
+            start = range.upperBound
+        }
+        if start < value.endIndex { names.append(String(value[start...])) }
+        return names.isEmpty ? [value] : names
+    }
+
     static func artistKey(_ value: String) -> String {
         value.trimmingCharacters(in: .whitespacesAndNewlines)
             .folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: Locale(identifier: "en_US_POSIX"))

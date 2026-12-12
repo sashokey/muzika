@@ -121,7 +121,7 @@ final class HistoryStore {
         } else {
             let date = pendingStart?.id == track.id ? pendingStart?.date ?? .now : .now
             event = ListeningEvent(
-                trackID: track.id, timestamp: date, title: track.title, artist: track.artist,
+                trackID: track.id, timestamp: date, title: track.title, artist: track.artistCredit,
                 seconds: seconds, started: true
             )
             events.append(event)
@@ -215,11 +215,13 @@ final class HistoryStore {
 
     func summarize(since: Date? = nil) -> ListeningSummary {
         let plays = events(since: since)
+        let credits = Set(plays.map(\.artist))
+        let artists = Set(credits.lazy.flatMap(AudioTrack.artistNames).map(AudioTrack.artistKey))
         return ListeningSummary(
             count: plays.filter(\.started).count,
             seconds: plays.reduce(0) { $0 + $1.seconds },
             trackCount: Set(plays.map(\.trackID)).count,
-            artistCount: Set(plays.map { $0.artist.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current) }).count
+            artistCount: artists.count
         )
     }
 

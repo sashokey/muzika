@@ -141,11 +141,6 @@ nonisolated enum BrowseSort: String, CaseIterable, Identifiable, Sendable {
 }
 
 nonisolated struct BrowseGroup: Identifiable, Sendable {
-    private static let artistSeparator = try! NSRegularExpression(
-        pattern: #"\s*(?:,|;|&)\s*|\s+x\s+|\s+(?:feat(?:uring|ured|ure)?|ft|with)\.?(?=\s|$)\s*"#,
-        options: .caseInsensitive
-    )
-
     let route: LibraryRoute
     let title: String
     let subtitle: String
@@ -203,20 +198,7 @@ nonisolated struct BrowseGroup: Identifiable, Sendable {
     }
 
     static func artistCredits(_ track: AudioTrack) -> [String] {
-        artistNames(track.artist.isEmpty ? track.albumArtist : track.artist)
-    }
-
-    static func artistNames(_ value: String) -> [String] {
-        let value = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        var start = value.startIndex
-        var names: [String] = []
-        for match in artistSeparator.matches(in: value, range: NSRange(value.startIndex..., in: value)) {
-            guard let range = Range(match.range, in: value) else { continue }
-            if start < range.lowerBound { names.append(String(value[start..<range.lowerBound])) }
-            start = range.upperBound
-        }
-        if start < value.endIndex { names.append(String(value[start...])) }
-        return names.isEmpty ? [value] : names
+        AudioTrack.artistNames(track.artistCredit)
     }
 
     static func recentAlbumRepresentatives(_ tracks: [AudioTrack]) -> [AudioTrack] {
