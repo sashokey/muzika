@@ -33,6 +33,7 @@ private struct InstrumentalTransitionCheck {
     private func run() async throws {
         try checkSpacePolicy()
         try checkSequentialTiming()
+        try checkMixedParallelTiming()
         try await checkLoading()
         let rect = CGRect(x: 0, y: 0, width: 460, height: 400)
         let window = CheckPanel(contentRect: rect, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
@@ -344,6 +345,58 @@ private struct InstrumentalTransitionCheck {
         let apple = try require(LyricsParser.parse(absolute), "Missing absolute lyrics")
         try expect(apple.lines.first?.words.first?.start == 3 && apple.lines.last?.start == 5,
                    "Apple lyrics must keep absolute timestamps")
+    }
+
+    private func checkMixedParallelTiming() throws {
+        func parse(_ p: String) throws -> LyricsDocument {
+            let xml = #"<tt><body><div dur="10s">\#(p)</div><div begin="12s" dur="2s"><p>Next</p></div></body></tt>"#
+            return try require(LyricsParser.parse(xml), "Could not parse \(p)")
+        }
+
+        let word = #"<span dur="2s">word</span>"#
+        let cases = [
+            ("prefix", "First \(word)"),
+            ("middle", #"<span dur="1s">One</span> and <span begin="1s" dur="1s">two</span>"#),
+            ("nested", "<span>First</span> \(word)"),
+            ("suffix", "\(word) last")
+        ]
+        for (name, body) in cases {
+            let doc = try parse("<p>\(body)</p>")
+            let line = try require(doc.lines.first, name)
+            try expect(line.start == 0 && line.end == 10, "Premature end for \(name)")
+            try expect(line.words.last?.end == 2, "Word retimed in \(name)")
+            try expect(doc.activeLine(at: 3)?.id == line.id && doc.gap(at: 3) == nil, "False gap in \(name)")
+            try expect(doc.activeLine(at: 10) == nil && doc.activeLine(at: 12)?.text == "Next", "Boundary in \(name)")
+        }
+
+        for intro in ["Intro", "<span>Intro</span>"] {
+            let sequence = #"<span timeContainer="seq">\#(intro) \#(word)</span>"#
+            let translation = #"<span role="x-translation">T</span>"#
+            let nested = try parse("<p>\(sequence)\(translation)</p>")
+            try expect(nested.lines.first?.end == 2 && nested.gap(at: 3)?.start == 2,
+                       "Nested sequence lost its gap for \(intro)")
+            let parallel = try parse("<p>First \(sequence)\(translation)</p>")
+            try expect(parallel.lines.first?.end == 10, "Nested sequence covered a sibling for \(intro)")
+        }
+
+        let openXML = #"<tt><body><div><p begin="0s">First \#(word)</p></div></body></tt>"#
+        let open = try require(LyricsParser.parse(openXML)?.lines.first, "Open interval")
+        try expect(open.end == nil, "Invented a finite end")
+        let explicit = try parse(#"<p end="6s">First \#(word)</p>"#)
+        let clipped = try parse(#"<p dur="14s">First \#(word)</p>"#)
+        try expect(explicit.lines.first?.end == 6 && clipped.lines.first?.end == 10, "Explicit bounds")
+
+        let spaced = try parse(#"<p xml:space="preserve">  <span dur="2s">🎶</span><br/>  </p>"#)
+        try expect(spaced.lines.first?.words.first?.range == 2..<3, "Unicode range")
+        try expect(spaced.lines.first?.end == 2 && spaced.gap(at: 3)?.start == 2, "Lost real gap")
+        let covered = try parse(#"<p><span dur="4s">First \#(word)</span><span role="x-translation" dur="5s">T</span></p>"#)
+        try expect(covered.lines.first?.end == 4, "Timed ancestor failed to cover its text")
+
+        let parts = try parse(#"<p>\#(word)<span role="x-translation">T</span><span role="x-roman">R</span><span role="x-bg">Echo \#(word)</span></p>"#)
+        let lead = try require(parts.lines.first, "Lead")
+        try expect(lead.end == 2 && lead.translation == "T" && lead.pronunciation == "R", "Role leakage")
+        let backing = try require(parts.activeLine(at: 3), "Missing backing vocal")
+        try expect(backing.isBackground && backing.end == 10, "Backing vocal")
     }
 
     private func checkLoading() async throws {

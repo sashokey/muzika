@@ -211,6 +211,7 @@ nonisolated enum LyricsTTMLParser {
     private struct Text {
         var builder = LyricsTextBuilder()
         var pendingSpace = false
+        var hasUntimedText = false
         private var atLineStart = true
         private var edges = LyricsTextBuilder.Edges.trim
 
@@ -218,10 +219,25 @@ nonisolated enum LyricsTTMLParser {
             builder.finish(edges: edges)
         }
 
-        mutating func append(_ value: String, space: Space) {
+        func finishLine(_ node: Element) -> (text: String, words: [LyricsWord], end: Double?) {
+            let (text, words) = finish()
+            var end = node.interval.end
+            let hasUntimedParallelText = hasUntimedText && !node.interval.sequential
+            if node["end"] == nil, node["dur"] == nil, !hasUntimedParallelText,
+               let wordEnd = LyricsLine.knownWordEnd(words, in: text) {
+                end = min(wordEnd, end ?? wordEnd)
+            }
+            return (text, words, end)
+        }
+
+        mutating func append(_ value: String, in node: Element) {
             guard !value.isEmpty else { return }
-            if space == .preserve {
+            let canExtendLine = !node.interval.sequential && node.interval.end != node.interval.begin
+            if node.space == .preserve {
                 edges = .preserve
+                if canExtendLine && !hasUntimedText {
+                    hasUntimedText = value.contains { !$0.isWhitespace }
+                }
                 if pendingSpace && !value.hasPrefix("\n") { builder.append(" ") }
                 pendingSpace = false
                 builder.append(value.replacingOccurrences(of: "\t", with: " "))
@@ -232,6 +248,7 @@ nonisolated enum LyricsTTMLParser {
                 if character.isWhitespace {
                     pendingSpace = !atLineStart
                 } else {
+                    if canExtendLine { hasUntimedText = true }
                     if pendingSpace { builder.append(" ") }
                     builder.append(String(character))
                     pendingSpace = false
@@ -297,7 +314,7 @@ nonisolated enum LyricsTTMLParser {
         var fields: [Purpose: Text] = [:]
         var background: [Element] = []
         collect(node, purpose: .original, fields: &fields, background: &background)
-        let original = fields[.original]?.finish()
+        let original = fields[.original]?.finishLine(node)
         if let original, !original.text.isEmpty {
             let key = node["key"] ?? node["id"] ?? ""
             for purpose in [Purpose.translation, .pronunciation] where fields[purpose] == nil {
@@ -311,7 +328,7 @@ nonisolated enum LyricsTTMLParser {
             lines.append(LyricsLine(
                 id: lines.count, text: original.text,
                 start: interval.hasBegin ? interval.begin : original.words.map(\.start).min(),
-                end: lineEnd(node, text: original.text, words: original.words), words: original.words,
+                end: original.end, words: original.words,
                 translation: translation.flatMap { $0.text.isEmpty ? nil : $0.text },
                 pronunciation: pronunciation.flatMap { $0.text.isEmpty ? nil : $0.text },
                 translationWords: translation?.words ?? [], pronunciationWords: pronunciation?.words ?? []
@@ -322,21 +339,12 @@ nonisolated enum LyricsTTMLParser {
             var fields: [Purpose: Text] = [:]
             var nested: [Element] = []
             collect(element, purpose: .original, fields: &fields, background: &nested)
-            guard let value = fields[.original]?.finish(), !value.text.isEmpty else { continue }
+            guard let value = fields[.original]?.finishLine(element), !value.text.isEmpty else { continue }
             lines.append(LyricsLine(
                 id: lines.count, text: value.text, start: span.hasBegin ? span.begin : value.words.map(\.start).min(),
-                end: lineEnd(element, text: value.text, words: value.words),
-                words: value.words, isBackground: true
+                end: value.end, words: value.words, isBackground: true
             ))
         }
-    }
-
-    private static func lineEnd(_ node: Element, text: String, words: [LyricsWord]) -> Double? {
-        if node["end"] == nil, node["dur"] == nil,
-           let end = LyricsLine.knownWordEnd(words, in: text) {
-            return min(end, node.interval.end ?? end)
-        }
-        return node.interval.end
     }
 
     private static func collect(
@@ -345,10 +353,11 @@ nonisolated enum LyricsTTMLParser {
     ) {
         guard !Task.isCancelled else { return }
         let position = fields[purpose, default: Text()].builder.count
+        let hadUntimedText = fields[purpose, default: Text()].hasUntimedText
         for content in node.contents {
             switch content {
             case .text(let value):
-                fields[purpose, default: Text()].append(value, space: node.space)
+                fields[purpose, default: Text()].append(value, in: node)
             case .element(let child):
                 if child.name == "br" {
                     fields[purpose, default: Text()].newLine()
@@ -366,6 +375,10 @@ nonisolated enum LyricsTTMLParser {
         let interval = node.interval
         if node.name == "span", interval.hasBegin, node["begin"] != nil || node["end"] != nil || node["dur"] != nil {
             fields[purpose, default: Text()].builder.mark(from: position, start: interval.begin, end: interval.end)
+            if interval.begin.isFinite, let end = interval.end, end.isFinite, end >= interval.begin,
+               fields[purpose, default: Text()].builder.count > position {
+                fields[purpose]?.hasUntimedText = hadUntimedText
+            }
         }
     }
 
