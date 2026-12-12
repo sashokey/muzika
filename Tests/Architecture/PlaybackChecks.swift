@@ -17,6 +17,7 @@ enum PlaybackChecks {
             if !condition { failures.append(message) }
         }
         try await checkManualNext(directory, check)
+        try await checkSourceRemoval(directory, check)
         try await checkReplay(directory, check)
         try await checkReplacement(directory, paused: true, check)
         try await checkReplacement(directory, paused: false, check)
@@ -71,6 +72,10 @@ enum PlaybackChecks {
         playback.next()
         check(playback.playing && playback.currentEntryID == order[3].id && playback.playbackError == nil,
               "Next must skip the inaccessible entry")
+        playback.previous()
+        check(playback.playing && playback.currentEntryID == order[1].id && playback.playbackError == nil,
+              "Previous selected an inaccessible entry")
+        playback.select(order[3])
         playback.repeatMode = .all
         playback.next()
         check(playback.currentEntryID == order[1].id && playback.queue == order,
@@ -81,6 +86,43 @@ enum PlaybackChecks {
         playback.select(order[2])
         check(playback.currentEntryID == order[2].id && !playback.playing && playback.playbackError != nil,
               "Direct selection of an unavailable entry should still report the failure")
+        var queue = PlaybackQueue()
+        let repeated = PlaybackQueue.makeEntries([missing, song, missing, missing], preventDuplicates: false)
+        queue.append(repeated)
+        var probes = 0
+        let next: QueueEntry? = queue.successor(after: repeated[1].id, repeatMode: .all) { entry in
+            if entry.track == missing { probes += 1; return nil }
+            return entry
+        }
+        check(next == repeated[1] && probes == 1, "A single traversal probed the same missing track \(probes) times")
+        let reconnected = queue.successor(after: repeated[1].id, repeatMode: .off) { $0 }
+        check(reconnected == repeated[2], "A second traversal retained a stale failure")
+    }
+
+    private static func checkSourceRemoval(_ root: URL, _ check: Check) async throws {
+        let missingFolder = root.appending(path: "offline-between", directoryHint: .isDirectory)
+        let missing = ArchitectureCheck.track("missing", in: missingFolder)
+        try LibraryIndexFile.write(.init(
+            version: 1, sources: [LibrarySource(url: missingFolder)], files: [IndexedAudioFile(track: missing, stamp: nil)],
+            lastCompletedScan: .distantPast, issues: []
+        ), to: root.appending(path: "removal.json"))
+        let library = try await makeLibrary(root, "removal")
+        let first = library.tracks[0]
+        let source = library.sources[1]
+        let folder = root.appending(path: "remaining", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        try FileManager.default.copyItem(at: first.url, to: folder.appending(path: "last.flac"))
+        await library.addSource(folder)
+        let last = library.tracks.first { $0.id != first.id }!
+        let playback = PlaybackController(library: library, defaults: MemoryDefaults(), mode: .offline)
+        defer { playback.dismiss() }
+        library.onCatalogChange = { [weak playback] in playback?.reconcileLibrary() }
+        playback.play([first, missing, last], shuffled: false)
+        let order = playback.queue
+        library.removeSource(source)
+        check(playback.queue == Array(order.dropFirst()) && playback.currentEntryID == order.last?.id &&
+              playback.playing && playback.playbackError == nil, "Removing a source stopped at a disconnected drive")
+        library.flush()
     }
 
     private static func checkReplay(_ root: URL, _ check: Check) async throws {

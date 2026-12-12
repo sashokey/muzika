@@ -127,13 +127,27 @@ nonisolated struct PlaybackQueue {
         if repeatMode == .one, !failures.contains(id) {
             return resolve(entries[index])
         }
-        for candidate in entries.suffix(from: index + 1) where !failures.contains(candidate.id) {
-            if let source = resolve(candidate) { return source }
-        }
-        if repeatMode == .all {
-            for candidate in entries.prefix(through: index) where !failures.contains(candidate.id) {
-                if let source = resolve(candidate) { return source }
-            }
+        let next = repeatMode == .all ? Direction.wrappingForward : .forward
+        return playable(from: index + 1, direction: next, excluding: failures, resolve: resolve)
+    }
+
+    enum Direction {
+        case forward, wrappingForward, backward
+    }
+
+    func playable<Source>(
+        from start: Int, direction: Direction, excluding failures: Set<UUID> = [], resolve: (QueueEntry) -> Source?
+    ) -> Source? {
+        var unavailable = Set<AudioTrack.ID>()
+        var index = start
+        for _ in entries.indices {
+            if direction == .wrappingForward && index == entries.count { index = 0 }
+            guard entries.indices.contains(index) else { break }
+            let entry = entries[index]
+            index += direction == .backward ? -1 : 1
+            guard !failures.contains(entry.id), !unavailable.contains(entry.track.id) else { continue }
+            if let source = resolve(entry) { return source }
+            unavailable.insert(entry.track.id)
         }
         return nil
     }

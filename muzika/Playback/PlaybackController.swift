@@ -159,10 +159,9 @@ final class PlaybackController {
     func previous() {
         transport?.poll()
         guard let index = currentIndex else { return }
-        if livePosition > 3 {
-            seek(to: 0)
-        } else if index > 0 {
-            load(queue[index - 1], at: 0, start: true)
+        if livePosition <= 3,
+           let previous = queueState.playable(from: index - 1, direction: .backward, resolve: resolve) {
+            load(previous.entry, at: 0, start: true, preparedSource: previous.source)
         } else {
             seek(to: 0)
         }
@@ -214,10 +213,8 @@ final class PlaybackController {
         queueState.remove(at: index)
         if !removesCurrent {
             queueChanged()
-        } else if !queue.isEmpty {
-            load(queue[min(index, queue.count - 1)], at: 0, start: playing)
         } else {
-            clear()
+            selectAfterRemoval(at: min(index, queue.count - 1), resume: playing)
         }
     }
 
@@ -273,13 +270,21 @@ final class PlaybackController {
             queueChanged()
             return
         }
-        let next = oldQueue.dropFirst(index + 1).lazy.compactMap { byID[$0.id] }.first
-        let wraps = repeatMode == .all
-        if let selected = next ?? (wraps ? available.first : available.last) {
-            load(selected, at: 0, start: resumed && (next != nil || wraps))
-        } else {
+        let insertion = oldQueue.prefix(index).count { byID[$0.id] != nil }
+        selectAfterRemoval(at: insertion, resume: resumed)
+    }
+
+    private func selectAfterRemoval(at index: Int, resume: Bool) {
+        guard !queue.isEmpty else {
             flushHistory()
             clear()
+            return
+        }
+        let direction: PlaybackQueue.Direction = repeatMode == .all ? .wrappingForward : .forward
+        if let next = queueState.playable(from: index, direction: direction, resolve: resolve) {
+            load(next.entry, at: 0, start: resume, preparedSource: next.source)
+        } else {
+            load(queue[min(index, queue.count - 1)], at: 0, start: false)
         }
     }
 
