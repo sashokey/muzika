@@ -19,6 +19,8 @@ enum CatalogChecks {
         try await reusedLocation(root, check)
         try await openReplacement(root, check)
         try await openDuringCleanup(root, check)
+        try await reuseBeforeScan(root, check)
+        try await cleanupMovedIssue(root, check)
         try await renamedSource(root, check)
         try await nestedRename(root, parentFirst: true, check)
         try await nestedRename(root, parentFirst: false, check)
@@ -87,6 +89,37 @@ enum CatalogChecks {
         try FileManager.default.moveItem(at: f.audio, to: root.appending(path: "absent.flac"))
         await f.library.cleanupMissingFiles()
         check(f.library.scanIssues.isEmpty, "Cleanup retained a removed file issue")
+    }
+
+    private static func reuseBeforeScan(_ root: URL, _ check: Check) async throws {
+        let f = try Fixture(root, name: "open-first")
+        await f.library.addSource(f.directory)
+        let old = f.library.tracks[0]
+        let moved = root.appending(path: "open-moved", directoryHint: .isDirectory)
+        try FileManager.default.moveItem(at: f.directory, to: moved)
+        try FileManager.default.createDirectory(at: f.directory, withIntermediateDirectories: false)
+        try f.original.write(to: f.audio)
+        let replacement = await f.library.indexTemporary([f.audio])[0]
+        f.playback.addToQueue([replacement], next: false)
+        await f.library.rescan()
+        check(replacement.id != old.id && replacement.isTemporary && f.playback.current?.url.path == f.audio.path,
+              "Opening an old path before rescan redirected the queue to the moved source")
+        check(f.library.track(id: old.id)?.url.path == moved.appending(path: "song.flac").path,
+              "The original lost its ID during explicit open")
+    }
+
+    private static func cleanupMovedIssue(_ root: URL, _ check: Check) async throws {
+        let f = try Fixture(root, name: "issue-before")
+        await f.library.addSource(f.directory)
+        try Data().write(to: f.audio, options: .atomic)
+        await f.library.rescan()
+        let moved = root.appending(path: "issue-after", directoryHint: .isDirectory)
+        try FileManager.default.moveItem(at: f.directory, to: moved)
+        await f.library.cleanupMissingFiles()
+        let expected = moved.appending(path: "song.flac").path
+        let reopened = LibraryStore(storageURL: f.index)
+        check(f.library.scanIssues.map(\.url.path) == [expected] && reopened.scanIssues == f.library.scanIssues,
+              "Cleanup lost a still unreadable file after its source moved")
     }
 
     private static func openDuringCleanup(_ root: URL, _ check: Check) async throws {

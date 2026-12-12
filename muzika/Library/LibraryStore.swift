@@ -166,7 +166,11 @@ final class LibraryStore {
     func indexTemporary(_ urls: [URL]) async -> [AudioTrack] {
         temporaryError = nil
         let previous = files
-        let (records, errors) = await LibraryScanner.scanTemporary(urls, permanent: previous, aliases: aliases)
+        let (records, errors, moved) = await LibraryScanner.scanTemporary(
+            urls, permanent: previous, sources: sources, aliases: aliases
+        )
+        guard !Task.isCancelled else { return [] }
+        if moved && !scans.isScanning { await rescan() }
         while scans.isSaving {
             await withCheckedContinuation { continuation in
                 scans.afterPublication { continuation.resume() }
@@ -177,7 +181,7 @@ final class LibraryStore {
         var updates: [AudioTrack.ID: IndexedAudioFile] = [:]
         for record in records where !record.file.track.isTemporary {
             let id = record.file.track.id
-            if let old = previous[id], old == files[id], old != record.file {
+            if let old = previous[id], old == files[id], old.track.url == record.file.track.url, old != record.file {
                 updates[id] = record.file
                 scans.recordReplacement(record.file)
             }

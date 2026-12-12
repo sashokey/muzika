@@ -221,23 +221,38 @@ private nonisolated struct OpenedSource {
     }
 }
 
+private nonisolated struct SourceMoves {
+    private let moves: [OpenedSource]
+
+    init(_ sources: [OpenedSource]) {
+        moves = sources.filter { $0.original.path != $0.source.url.path }
+            .sorted { $0.original.path.count > $1.original.path.count }
+    }
+
+    var isEmpty: Bool { moves.isEmpty }
+
+    func destination(of url: URL) -> URL? {
+        guard !moves.isEmpty else { return nil }
+        let path = url.path
+        guard let move = moves.first(where: { $0.original.containsFile(atPath: path) }) else { return nil }
+        let relative = path.dropFirst(move.original.path.count).drop(while: { $0 == "/" })
+        return move.source.url.appending(path: String(relative), directoryHint: .notDirectory)
+    }
+}
+
 private nonisolated struct ScannedFiles {
     let identity: TrackIdentity
     let byPath: [String: IndexedAudioFile]
 
-    init(_ files: [AudioTrack.ID: IndexedAudioFile], aliases: [String: AudioTrack.ID], sources: [OpenedSource] = []) {
-        let moves = sources.filter { $0.original.path != $0.source.url.path }
-            .sorted { $0.original.path.count > $1.original.path.count }
+    init(_ files: [AudioTrack.ID: IndexedAudioFile], aliases: [String: AudioTrack.ID], moves: SourceMoves) {
         var located: [String: IndexedAudioFile] = [:]
         located.reserveCapacity(files.count)
         for file in files.values {
             let path = file.track.url.path
-            guard let move = moves.first(where: { $0.original.containsFile(atPath: path) }) else {
+            guard let url = moves.destination(of: file.track.url) else {
                 if located[path] == nil { located[path] = file }
                 continue
             }
-            let relative = path.dropFirst(move.original.path.count).drop(while: { $0 == "/" })
-            let url = move.source.url.appending(path: String(relative), directoryHint: .notDirectory)
             located[url.path] = IndexedAudioFile(
                 track: file.track.identified(as: file.track.id, at: url),
                 stamp: file.stamp, metadataVersion: file.metadataVersion
@@ -263,9 +278,10 @@ nonisolated enum LibraryScanner {
     ) async -> LibraryScanReport {
         var report = LibraryScanReport()
         let opened = sources.map { OpenedSource($0, access: musicAccess) }
-        let catalog = ScannedFiles(previous, aliases: aliases, sources: opened)
+        let moves = SourceMoves(opened)
+        let catalog = ScannedFiles(previous, aliases: aliases, moves: moves)
         report.aliases = catalog.identity.aliases
-        let unresolved = Dictionary(grouping: priorIssues, by: { $0.url.path })
+        let unresolved = Dictionary(grouping: priorIssues) { (moves.destination(of: $0.url) ?? $0.url).path }
         var seenPaths: Set<String> = []
         var readableRoots: [URL] = []
         var protectedRoots: [URL] = []
@@ -376,10 +392,12 @@ nonisolated enum LibraryScanner {
     static func scanTemporary(
         _ urls: [URL],
         permanent: [String: IndexedAudioFile],
+        sources: [LibrarySource],
         aliases: [String: AudioTrack.ID] = [:],
         musicAccess: MusicLibraryAccess = .currentUser
-    ) async -> ([TemporaryAudioFile], LibraryReadErrors) {
-        let catalog = ScannedFiles(permanent, aliases: aliases)
+    ) async -> (files: [TemporaryAudioFile], errors: LibraryReadErrors, sourcesMoved: Bool) {
+        let moves = SourceMoves(sources.map { OpenedSource($0, access: musicAccess) })
+        let catalog = ScannedFiles(permanent, aliases: aliases, moves: moves)
         var files: [TemporaryAudioFile] = []
         var errors = LibraryReadErrors()
         var seen: Set<String> = []
@@ -414,7 +432,7 @@ nonisolated enum LibraryScanner {
                 }
             }
         }
-        return (files, errors)
+        return (files, errors, !moves.isEmpty)
     }
 
     private struct Candidate {
