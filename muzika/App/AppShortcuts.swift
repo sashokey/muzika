@@ -127,8 +127,8 @@ enum AppShortcut: CaseIterable, Identifiable {
     @MainActor
     func perform(in state: AppState) {
         switch self {
-        case .files: state.chooseFiles()
-        case .folder: state.chooseFiles(folder: true)
+        case .files: state.choose(.files)
+        case .folder: state.choose(.playFolder)
         case .playPause: state.playback.togglePlayback()
         case .previous: state.playback.previous()
         case .next: state.playback.next()

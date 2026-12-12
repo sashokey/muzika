@@ -14,6 +14,10 @@ enum NativeActionsCheck {
         host.layoutSubtreeIfNeeded()
         guard !window.isVisible, !window.isKeyWindow else { throw Failure.unexpectedWindow }
         try checkKeyboard()
+        guard AudioSelection.addFolders.allowsMultipleSelection, AudioSelection.addFolders.choosesDirectories,
+              !AudioSelection.playFolder.allowsMultipleSelection, AudioSelection.playFolder.choosesDirectories,
+              AudioSelection.files.allowsMultipleSelection, !AudioSelection.files.choosesDirectories
+        else { throw Failure.selection }
         let bands = ArtworkSpectrumBadge.bands(from: [0, 0.1, 0.5, 1, .nan])
         guard bands.count == 5, bands[0] == bands[4], bands[2] > bands[1], bands[3] == 1 else {
             throw Failure.spectrum
@@ -84,6 +88,6 @@ enum NativeActionsCheck {
     }
 
     private enum Failure: Error {
-        case unexpectedWindow, opaqueTitlebar, menu, playNext, append, reuse, release, keyboard, spectrum
+        case unexpectedWindow, opaqueTitlebar, menu, playNext, append, reuse, release, keyboard, spectrum, selection
     }
 }

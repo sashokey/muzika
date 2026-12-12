@@ -8,6 +8,28 @@ enum PlayerPanel {
     case queue
 }
 
+enum AudioSelection {
+    case files, playFolder, addFolders
+
+    var choosesDirectories: Bool { self != .files }
+    var allowsMultipleSelection: Bool { self != .playFolder }
+
+    @MainActor
+    func makePanel() -> NSOpenPanel {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = !choosesDirectories
+        panel.canChooseDirectories = choosesDirectories
+        panel.allowsMultipleSelection = allowsMultipleSelection
+        panel.canCreateDirectories = false
+        if self == .files {
+            panel.allowedContentTypes = AudioFileMetadata.supportedExtensions.sorted().compactMap { UTType(filenameExtension: $0) }
+        }
+        if self == .addFolders { panel.title = String(localized: "Add Library Folders") }
+        panel.prompt = self == .addFolders ? String(localized: "Add") : String(localized: "Open")
+        return panel
+    }
+}
+
 @MainActor
 @Observable
 final class AppState {
@@ -182,23 +204,13 @@ final class AppState {
         pendingVolume = nil
     }
 
-    func chooseFiles(folder: Bool = false, appendSource: Bool = false) {
+    func choose(_ selection: AudioSelection) {
         Task {
-            let panel = NSOpenPanel()
-            panel.canChooseFiles = !folder
-            panel.canChooseDirectories = folder
-            panel.allowsMultipleSelection = !folder
-            panel.canCreateDirectories = false
-            if !folder {
-                panel.allowedContentTypes = AudioFileMetadata.supportedExtensions.sorted().compactMap { UTType(filenameExtension: $0) }
-            }
-            panel.prompt = appendSource ? String(localized: "Add") : String(localized: "Open")
-            if await panel.begin() == .OK {
-                if appendSource, let url = panel.url {
-                    await library.addSource(url)
-                } else {
-                    open(panel.urls)
-                }
+            let panel = selection.makePanel()
+            guard await panel.begin() == .OK else { return }
+            switch selection {
+            case .addFolders: await library.addSources(panel.urls)
+            case .files, .playFolder: open(panel.urls)
             }
         }
     }

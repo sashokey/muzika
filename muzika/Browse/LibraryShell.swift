@@ -265,19 +265,7 @@ private struct LibraryPages<Settings: View>: View {
     }
 
     private func addFolder() {
-        let panel = NSOpenPanel()
-        panel.title = String(localized: "Add Library Folders")
-        panel.prompt = String(localized: "Add")
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.allowsMultipleSelection = true
-        panel.begin { response in
-            guard response == .OK else { return }
-            let urls = panel.urls
-            Task { @MainActor in
-                await library.addSources(urls)
-            }
-        }
+        state.choose(.addFolders)
     }
 }
 

@@ -424,7 +424,7 @@ private struct LibraryPreferences: View {
                     }
                 }
                 Button(PreferencesItem.addFolder.title, systemImage: "plus") {
-                    state.chooseFiles(folder: true, appendSource: true)
+                    state.choose(.addFolders)
                 }
                 .buttonStyle(GlassHoverButtonStyle.action())
                 .id(PreferencesItem.addFolder)
