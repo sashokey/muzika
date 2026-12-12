@@ -75,6 +75,7 @@
 "Could not read %lld items." = "无法读取%lld个项目。";
 "Could not read 1 item." = "无法读取1个项目。";
 "Could not read the library index. %@" = "无法读取资料库索引。%@";
+"Could not save listening history." = "无法存储收听历史记录。";
 "Could not save the library index. %@" = "无法存储资料库索引。%@";
 "Couldn't play %@. %@" = "无法播放%@。%@";
 "Cover art" = "封面插图";
@@ -220,6 +221,7 @@
 "Previous track" = "上一首";
 "Quality" = "音质";
 "Queue" = "播放队列";
+"Quit Without Saving" = "不存储并退出";
 "Ready" = "就绪";
 "Recent Searches" = "最近搜索";
 "Recently Added" = "最近添加";

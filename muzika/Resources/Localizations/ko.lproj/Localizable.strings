@@ -75,6 +75,7 @@
 "Could not read %lld items." = "%lld개 항목을 읽을 수 없습니다.";
 "Could not read 1 item." = "1개 항목을 읽을 수 없습니다.";
 "Could not read the library index. %@" = "보관함 색인을 읽을 수 없습니다. %@";
+"Could not save listening history." = "재생 기록을 저장할 수 없습니다.";
 "Could not save the library index. %@" = "보관함 색인을 저장할 수 없습니다. %@";
 "Couldn't play %@. %@" = "‘%@’ 재생에 실패했습니다. %@";
 "Cover art" = "앨범 표지";
@@ -220,6 +221,7 @@
 "Previous track" = "이전 곡";
 "Quality" = "음질";
 "Queue" = "재생 대기 목록";
+"Quit Without Saving" = "저장하지 않고 종료";
 "Ready" = "준비됨";
 "Recent Searches" = "최근 검색";
 "Recently Added" = "최근 추가한 항목";

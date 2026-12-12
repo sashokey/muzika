@@ -75,6 +75,7 @@
 "Could not read %lld items." = "Không đọc được %lld mục.";
 "Could not read 1 item." = "Không đọc được 1 mục.";
 "Could not read the library index. %@" = "Không đọc được chỉ mục thư viện. %@";
+"Could not save listening history." = "Không thể lưu lịch sử nghe.";
 "Could not save the library index. %@" = "Không lưu được chỉ mục thư viện. %@";
 "Couldn't play %@. %@" = "Không phát được %@. %@";
 "Cover art" = "Ảnh bìa";
@@ -220,6 +221,7 @@
 "Previous track" = "Bản nhạc trước đó";
 "Quality" = "Chất lượng";
 "Queue" = "Hàng đợi";
+"Quit Without Saving" = "Thoát mà không lưu";
 "Ready" = "Sẵn sàng";
 "Recent Searches" = "Tìm kiếm gần đây";
 "Recently Added" = "Đã thêm gần đây";

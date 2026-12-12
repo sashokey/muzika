@@ -98,6 +98,27 @@ final class AppState {
         }
     }
 
+    func prepareToQuit(confirmDiscard: @escaping @MainActor (any Error) -> Bool,
+                       reply: @escaping @MainActor (Bool) -> Void) {
+        let resume = playback.playing
+        let occurrence = playback.currentEntryID
+        if resume { playback.togglePlayback() }
+        playback.flush()
+        history.finishForTermination { [playback] result in
+            RunLoop.main.perform(inModes: [.modalPanel, .default]) {
+                MainActor.assumeIsolated {
+                    if case .failed(let error) = result, !confirmDiscard(error) {
+                        if resume, playback.currentEntryID == occurrence, !playback.playing { playback.togglePlayback() }
+                        reply(false)
+                    } else {
+                        reply(true)
+                    }
+                }
+            }
+            CFRunLoopWakeUp(CFRunLoopGetMain())
+        }
+    }
+
     func runScheduledScans(_ schedule: LibraryScanSchedule) async {
         guard let delay = schedule.delay(now: .now) else { return }
         do {

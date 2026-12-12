@@ -75,6 +75,7 @@
 "Could not read %lld items." = "%lld Objekte konnten nicht gelesen werden.";
 "Could not read 1 item." = "Ein Objekt konnte nicht gelesen werden.";
 "Could not read the library index. %@" = "Der Mediathekindex konnte nicht gelesen werden. %@";
+"Could not save listening history." = "Der Hörverlauf konnte nicht gesichert werden.";
 "Could not save the library index. %@" = "Der Mediathekindex konnte nicht gesichert werden. %@";
 "Couldn't play %@. %@" = "„%@“ konnte nicht abgespielt werden. %@";
 "Cover art" = "Albumcover";
@@ -220,6 +221,7 @@
 "Previous track" = "Vorheriger Titel";
 "Quality" = "Qualität";
 "Queue" = "Warteliste";
+"Quit Without Saving" = "Ohne Sichern beenden";
 "Ready" = "Bereit";
 "Recent Searches" = "Letzte Suchanfragen";
 "Recently Added" = "Zuletzt hinzugefügt";

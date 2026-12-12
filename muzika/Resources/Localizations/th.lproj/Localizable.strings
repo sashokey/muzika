@@ -75,6 +75,7 @@
 "Could not read %lld items." = "ไม่สามารถอ่านได้ %lld รายการ";
 "Could not read 1 item." = "ไม่สามารถอ่านได้ 1 รายการ";
 "Could not read the library index. %@" = "ไม่สามารถอ่านดัชนีคลังเพลงได้ %@";
+"Could not save listening history." = "ไม่สามารถบันทึกประวัติการฟังได้";
 "Could not save the library index. %@" = "ไม่สามารถบันทึกดัชนีคลังเพลงได้ %@";
 "Couldn't play %@. %@" = "ไม่สามารถเล่น %@ ได้ %@";
 "Cover art" = "ภาพปก";
@@ -220,6 +221,7 @@
 "Previous track" = "เพลงก่อนหน้า";
 "Quality" = "คุณภาพ";
 "Queue" = "คิว";
+"Quit Without Saving" = "ออกโดยไม่บันทึก";
 "Ready" = "พร้อม";
 "Recent Searches" = "การค้นหาล่าสุด";
 "Recently Added" = "เพิ่มล่าสุด";

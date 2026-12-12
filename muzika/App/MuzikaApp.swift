@@ -22,6 +22,7 @@ struct MuzikaApp: App {
 private final class AudioFileOpenDelegate: NSObject, NSApplicationDelegate {
     private weak var state: AppState?
     private var pending: [URL] = []
+    private var preparingToQuit = false
 
     func application(_ application: NSApplication, open urls: [URL]) {
         if let state {
@@ -31,9 +32,27 @@ private final class AudioFileOpenDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let state else { return .terminateNow }
+        guard !preparingToQuit else { return .terminateLater }
+        preparingToQuit = true
+        state.prepareToQuit(confirmDiscard: confirmDiscard) { [self] shouldQuit in
+            preparingToQuit = false
+            sender.reply(toApplicationShouldTerminate: shouldQuit)
+        }
+        return .terminateLater
+    }
+
+    private func confirmDiscard(_ error: any Error) -> Bool {
+        let alert = NSAlert()
+        alert.messageText = String(localized: "Could not save listening history.")
+        alert.informativeText = error.localizedDescription
+        alert.addButton(withTitle: String(localized: "Cancel"))
+        alert.addButton(withTitle: String(localized: "Quit Without Saving")).hasDestructiveAction = true
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
-        state?.playback.flush()
-        state?.history.flush()
         state?.library.flush()
     }
 

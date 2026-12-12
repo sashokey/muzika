@@ -75,6 +75,7 @@
 "Could not read %lld items." = "無法讀取%lld個項目。";
 "Could not read 1 item." = "無法讀取1個項目。";
 "Could not read the library index. %@" = "無法讀取資料庫索引。%@";
+"Could not save listening history." = "無法儲存聆聽記錄。";
 "Could not save the library index. %@" = "無法儲存資料庫索引。%@";
 "Couldn't play %@. %@" = "無法播放%@。%@";
 "Cover art" = "封面插圖";
@@ -220,6 +221,7 @@
 "Previous track" = "上一首";
 "Quality" = "音質";
 "Queue" = "播放隊列";
+"Quit Without Saving" = "不儲存並結束";
 "Ready" = "就緒";
 "Recent Searches" = "最近搜尋";
 "Recently Added" = "最近添加";

@@ -1,7 +1,7 @@
 import Foundation
 import Observation
 
-struct ListeningEvent: Codable, Identifiable, Sendable {
+struct ListeningEvent: Codable, Identifiable, Sendable, Equatable {
     var id = UUID()
     let trackID: String
     let timestamp: Date
@@ -81,7 +81,7 @@ final class HistoryStore {
     }
 
     private func apply(_ snapshot: HistoryJournal.Snapshot) -> Bool {
-        let earlier: [ListeningEvent]
+        var earlier: [ListeningEvent]
         switch snapshot {
         case .busy: return false
         case .readOnly(let saved): earlier = saved
@@ -91,6 +91,10 @@ final class HistoryStore {
         }
         recovery?.cancel()
         recovery = nil
+        if !events.isEmpty {
+            let active = Set(events.map(\.id))
+            earlier.removeAll { active.contains($0.id) }
+        }
         currentEventIndex = currentEventIndex.map { $0 + earlier.count }
         firstChangedEvent = firstChangedEvent.map { $0 + earlier.count }
         events.insert(contentsOf: earlier, at: 0)
@@ -243,19 +247,29 @@ final class HistoryStore {
         )
     }
 
-    func flush() {
+    @discardableResult
+    func flush() -> HistoryJournal.SaveResult {
         pendingSave?.cancel()
         pendingSave = nil
         if recovery != nil, firstChangedEvent != nil { _ = apply(journal.restore()) }
-        enqueueChanges()
-        journal.waitForWrites()
+        return journal.flush(takeChanges(), canWrite: canSave)
+    }
+
+    func finishForTermination(_ completion: @escaping @Sendable (HistoryJournal.SaveResult) -> Void) {
+        pendingSave?.cancel()
+        pendingSave = nil
+        journal.finish(takeChanges(), canWrite: canSave, completion: completion)
     }
 
     private func enqueueChanges() {
         guard canSave else { return }
-        let updates = firstChangedEvent.map { Array(events[$0...]) } ?? []
+        journal.enqueue(takeChanges())
+    }
+
+    private func takeChanges() -> [ListeningEvent] {
+        guard let start = firstChangedEvent else { return [] }
         firstChangedEvent = nil
-        journal.enqueue(updates)
+        return Array(events[start...])
     }
 
     private func events(since: Date?) -> [ListeningEvent] {

@@ -75,6 +75,7 @@
 "Could not read %lld items." = "Não foi possível ler %lld itens.";
 "Could not read 1 item." = "Não foi possível ler um item.";
 "Could not read the library index. %@" = "Não foi possível ler o índice da biblioteca. %@";
+"Could not save listening history." = "Não foi possível salvar o histórico de reprodução.";
 "Could not save the library index. %@" = "Não foi possível salvar o índice da biblioteca. %@";
 "Couldn't play %@. %@" = "Não foi possível reproduzir “%@”. %@";
 "Cover art" = "Capa do álbum";
@@ -220,6 +221,7 @@
 "Previous track" = "Faixa Anterior";
 "Quality" = "Qualidade";
 "Queue" = "Fila";
+"Quit Without Saving" = "Sair sem salvar";
 "Ready" = "Disponível";
 "Recent Searches" = "Buscas recentes";
 "Recently Added" = "Adições recentes";

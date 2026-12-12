@@ -5,12 +5,19 @@ import Synchronization
 nonisolated final class HistoryJournal: Sendable {
     private let legacy: URL
     private let database: URL
+    private let recoveryFile: URL
     private let queue = DispatchQueue(label: "muzika.history", qos: .utility)
-    private let pending = Mutex<[ListeningEvent]>([])
+    private struct PendingBatch {
+        var events: [ListeningEvent] = []
+        var staged: [ListeningEvent]?
+    }
+
+    private let pending = Mutex(PendingBatch())
 
     init(file: URL) {
         legacy = file
         database = file.appendingPathExtension("sqlite")
+        recoveryFile = file.appendingPathExtension("pending")
     }
 
     enum Snapshot: Sendable {
@@ -19,19 +26,37 @@ nonisolated final class HistoryJournal: Sendable {
         case busy
     }
 
+    enum SaveResult: Sendable {
+        case committed
+        case staged(databaseError: (any Error)?)
+        case failed(any Error)
+    }
+
     private enum ReadFailure: Error {
         case busy
     }
 
     func restore() -> Snapshot {
+        queue.sync { loadSnapshot() }
+    }
+
+    private func loadSnapshot() -> Snapshot {
         let older = (try? JSONDecoder().decode([ListeningEvent].self, from: Data(contentsOf: legacy))) ?? []
+        let saved: [ListeningEvent]
         do {
-            return .ready(older + (try readJournal()))
+            saved = try readJournal()
         } catch ReadFailure.busy {
             return .busy
         } catch {
-            return .readOnly(older)
+            return .readOnly(older + ((try? readRecovery()) ?? []))
         }
+        guard let recovery = try? readRecovery(), !recovery.isEmpty else { return .ready(older + saved) }
+        pending.withLock { batch in
+            batch.events = Self.merging(recovery, with: batch.events)
+            batch.staged = recovery
+        }
+        _ = persist([], canWrite: true)
+        return .ready(older + Self.merging(saved, with: recovery))
     }
 
     @concurrent
@@ -75,21 +100,76 @@ nonisolated final class HistoryJournal: Sendable {
         return result
     }
 
+    private func readRecovery() throws -> [ListeningEvent] {
+        do {
+            let data = try Data(contentsOf: recoveryFile)
+            return try JSONDecoder().decode([ListeningEvent].self, from: data)
+        } catch CocoaError.fileReadNoSuchFile {
+            return []
+        }
+    }
+
+    private static func merging(_ earlier: [ListeningEvent], with later: [ListeningEvent]) -> [ListeningEvent] {
+        guard !earlier.isEmpty else { return later }
+        var merged = earlier
+        var positions = Dictionary(earlier.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
+        for event in later {
+            if let index = positions[event.id] {
+                if event.seconds > merged[index].seconds { merged[index] = event }
+            } else {
+                positions[event.id] = merged.count
+                merged.append(event)
+            }
+        }
+        return merged
+    }
+
     func enqueue(_ updates: [ListeningEvent]) {
-        queue.async { [self] in
-            pending.withLock { events in
-                for event in updates {
-                    if events.last?.id == event.id { events.removeLast() }
-                    events.append(event)
+        queue.async { [self] in _ = persist(updates, canWrite: true) }
+    }
+
+    func flush(_ updates: [ListeningEvent], canWrite: Bool) -> SaveResult {
+        queue.sync { persist(updates, canWrite: canWrite) }
+    }
+
+    func finish(_ updates: [ListeningEvent], canWrite: Bool, completion: @escaping @Sendable (SaveResult) -> Void) {
+        queue.async { [self] in completion(persist(updates, canWrite: canWrite)) }
+    }
+
+    private func persist(_ updates: [ListeningEvent], canWrite: Bool) -> SaveResult {
+        pending.withLock { batch in
+            if !updates.isEmpty { batch.events = Self.merging(batch.events, with: updates) }
+            guard !batch.events.isEmpty else { return .committed }
+            var databaseError: (any Error)?
+            if canWrite {
+                do {
+                    try write(batch.events)
+                    if let staged = batch.staged, (try? readRecovery()) == staged {
+                        try? FileManager.default.removeItem(at: recoveryFile)
+                    }
+                    batch = PendingBatch()
+                    return .committed
+                } catch {
+                    databaseError = error
                 }
-                guard !events.isEmpty else { return }
-                if (try? write(events)) != nil { events.removeAll() }
+            }
+            do {
+                let recovery = try readRecovery()
+                if recovery != batch.staged {
+                    batch.events = Self.merging(recovery, with: batch.events)
+                }
+                if recovery != batch.events { try stage(batch.events) }
+                batch.staged = batch.events
+                return .staged(databaseError: databaseError)
+            } catch {
+                return .failed(error)
             }
         }
     }
 
-    func waitForWrites() {
-        queue.sync {}
+    private func stage(_ events: [ListeningEvent]) throws {
+        try FileManager.default.createDirectory(at: recoveryFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONEncoder().encode(events).write(to: recoveryFile, options: .atomic)
     }
 
     private func write(_ events: [ListeningEvent]) throws {
@@ -105,6 +185,8 @@ nonisolated final class HistoryJournal: Sendable {
                 try withStatement(db, """
                     INSERT INTO plays (id, payload) VALUES (?, ?)
                     ON CONFLICT(id) DO UPDATE SET payload=excluded.payload
+                    WHERE json_extract(CAST(excluded.payload AS TEXT), '$.seconds')
+                        > json_extract(CAST(plays.payload AS TEXT), '$.seconds')
                     """) { statement in
                     let encoder = JSONEncoder()
                     for event in events {
@@ -139,7 +221,7 @@ nonisolated final class HistoryJournal: Sendable {
         defer { sqlite3_close(handle) }
         if status == SQLITE_BUSY || status == SQLITE_LOCKED { throw ReadFailure.busy }
         guard status == SQLITE_OK, let handle else { throw CocoaError(.fileReadUnknown) }
-        if flags & SQLITE_OPEN_CREATE != 0 { sqlite3_busy_timeout(handle, 1000) }
+        if flags & SQLITE_OPEN_CREATE != 0 { sqlite3_busy_timeout(handle, 250) }
         do {
             try perform(handle)
         } catch {

@@ -75,6 +75,7 @@
 "Could not read %lld items." = "%lld項目を読み込めませんでした。";
 "Could not read 1 item." = "1項目を読み込めませんでした。";
 "Could not read the library index. %@" = "ライブラリの索引を読み込めませんでした。%@";
+"Could not save listening history." = "再生履歴を保存できませんでした。";
 "Could not save the library index. %@" = "ライブラリの索引を保存できませんでした。%@";
 "Couldn't play %@. %@" = "“%@”を再生できませんでした。%@";
 "Cover art" = "アートワーク";
@@ -220,6 +221,7 @@
 "Previous track" = "前の曲";
 "Quality" = "音質";
 "Queue" = "キュー";
+"Quit Without Saving" = "保存せずに終了";
 "Ready" = "準備完了";
 "Recent Searches" = "最近の検索";
 "Recently Added" = "最近追加した項目";

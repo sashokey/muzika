@@ -75,6 +75,7 @@
 "Could not read %lld items." = "%lld item tidak dapat dibaca.";
 "Could not read 1 item." = "1 item tidak dapat dibaca.";
 "Could not read the library index. %@" = "Indeks perpustakaan tidak dapat dibaca. %@";
+"Could not save listening history." = "Riwayat mendengarkan tidak dapat disimpan.";
 "Could not save the library index. %@" = "Indeks perpustakaan tidak dapat disimpan. %@";
 "Couldn't play %@. %@" = "%@ tidak dapat diputar. %@";
 "Cover art" = "Gambar sampul";
@@ -220,6 +221,7 @@
 "Previous track" = "Track sebelumnya";
 "Quality" = "Kualitas";
 "Queue" = "Antrean";
+"Quit Without Saving" = "Keluar Tanpa Menyimpan";
 "Ready" = "Siap";
 "Recent Searches" = "Pencarian Terbaru";
 "Recently Added" = "Baru Ditambahkan";

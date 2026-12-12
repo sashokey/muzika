@@ -75,6 +75,7 @@
 "Could not read %lld items." = "Не удалось прочитать несколько объектов (%lld).";
 "Could not read 1 item." = "Не удалось прочитать один объект.";
 "Could not read the library index. %@" = "Не удалось прочитать индекс медиатеки. %@";
+"Could not save listening history." = "Не удалось сохранить историю прослушиваний.";
 "Could not save the library index. %@" = "Не удалось сохранить индекс медиатеки. %@";
 "Couldn't play %@. %@" = "Не удалось воспроизвести «%@». %@";
 "Cover art" = "Обложка";
@@ -220,6 +221,7 @@
 "Previous track" = "Предыдущий трек";
 "Quality" = "Качество";
 "Queue" = "Очередь";
+"Quit Without Saving" = "Завершить без сохранения";
 "Ready" = "Готово";
 "Recent Searches" = "Недавние запросы";
 "Recently Added" = "Недавно добавленные";

@@ -75,6 +75,7 @@
 "Could not read %lld items." = "No se han podido leer %lld elementos.";
 "Could not read 1 item." = "No se ha podido leer un elemento.";
 "Could not read the library index. %@" = "No se ha podido leer el índice de la biblioteca. %@";
+"Could not save listening history." = "No se ha podido guardar el historial de reproducción.";
 "Could not save the library index. %@" = "No se ha podido guardar el índice de la biblioteca. %@";
 "Couldn't play %@. %@" = "No se ha podido reproducir “%@”. %@";
 "Cover art" = "Portada";
@@ -220,6 +221,7 @@
 "Previous track" = "Pista anterior";
 "Quality" = "Calidad";
 "Queue" = "Cola";
+"Quit Without Saving" = "Salir sin guardar";
 "Ready" = "Disponible";
 "Recent Searches" = "Búsquedas recientes";
 "Recently Added" = "Añadido recientemente";

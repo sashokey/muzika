@@ -75,6 +75,7 @@
 "Could not read %lld items." = "%lld öğe okunamadı.";
 "Could not read 1 item." = "1 öğe okunamadı.";
 "Could not read the library index. %@" = "Arşiv dizini okunamadı. %@";
+"Could not save listening history." = "Dinleme geçmişi kaydedilemedi.";
 "Could not save the library index. %@" = "Arşiv dizini kaydedilemedi. %@";
 "Couldn't play %@. %@" = "“%@” çalınamadı. %@";
 "Cover art" = "Albüm kapağı";
@@ -220,6 +221,7 @@
 "Previous track" = "Önceki parça";
 "Quality" = "Kalite";
 "Queue" = "Çalma sırası";
+"Quit Without Saving" = "Kaydetmeden Çık";
 "Ready" = "Hazır";
 "Recent Searches" = "Son aramalar";
 "Recently Added" = "Son eklenenler";

@@ -75,6 +75,7 @@
 "Could not read %lld items." = "Could not read %lld items.";
 "Could not read 1 item." = "Could not read 1 item.";
 "Could not read the library index. %@" = "Could not read the library index. %@";
+"Could not save listening history." = "Could not save listening history.";
 "Could not save the library index. %@" = "Could not save the library index. %@";
 "Couldn't play %@. %@" = "Couldn't play %@. %@";
 "Cover art" = "Cover art";
@@ -220,6 +221,7 @@
 "Previous track" = "Previous track";
 "Quality" = "Quality";
 "Queue" = "Queue";
+"Quit Without Saving" = "Quit Without Saving";
 "Ready" = "Ready";
 "Recent Searches" = "Recent Searches";
 "Recently Added" = "Recently Added";

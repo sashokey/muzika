@@ -1,12 +1,33 @@
+import AppKit
 import Foundation
 import SQLite3
 import Observation
 import Synchronization
 
+private extension HistoryStore {
+    func finishForTermination() async -> HistoryJournal.SaveResult {
+        await withCheckedContinuation { continuation in
+            finishForTermination { continuation.resume(returning: $0) }
+        }
+    }
+}
+
 @MainActor
 enum HistoryChecks {
     static func run(_ root: URL) async throws {
         try checkUnreadableLegacy(root)
+        do {
+            try checkLockedQuit(root)
+            try checkQuitDuringRestore(root)
+            try await checkTerminationSave(root)
+            try await checkAsyncQuitUnderLock(root)
+            try await checkUnreadableRecovery(root)
+            try await checkFailedBackupUpdate(root)
+            try await checkModalQuit(root)
+        } catch {
+            FileHandle.standardError.write(Data("History recovery: \(error)\n".utf8))
+            exit(1)
+        }
         try await checkBusyJournal(root)
         try checkArtistCount(root)
         checkTimelineObservation(root)
@@ -46,6 +67,206 @@ enum HistoryChecks {
         try JSONEncoder().encode(plays).write(to: file)
         let history = HistoryStore(file: file, defaults: MemoryDefaults())
         ArchitectureCheck.require(history.summarize().artistCount == 2, "Collaborations counted as extra artists")
+    }
+
+    private static func withExclusiveLock(on file: URL, perform: () throws -> Void) throws {
+        var db: OpaquePointer?
+        defer { sqlite3_close(db) }
+        guard sqlite3_open(file.appendingPathExtension("sqlite").path, &db) == SQLITE_OK,
+              sqlite3_exec(db, "BEGIN EXCLUSIVE", nil, nil, nil) == SQLITE_OK else {
+            throw CocoaError(.fileLocking)
+        }
+        try perform()
+        guard sqlite3_exec(db, "COMMIT", nil, nil, nil) == SQLITE_OK else { throw CocoaError(.fileLocking) }
+    }
+
+    private static func checkLockedQuit(_ root: URL) throws {
+        let file = root.appending(path: "locked-quit.json")
+        let pending = file.appendingPathExtension("pending")
+        let first = ArchitectureCheck.track("old")
+        let last = ArchitectureCheck.track("last")
+        var history: HistoryStore? = HistoryStore(file: file, defaults: MemoryDefaults())
+        history?.listened(first, seconds: 3)
+        history?.flush()
+        let id = history?.events.first?.id
+        try withExclusiveLock(on: file) {
+            history?.listened(first, seconds: 1)
+            history?.listened(last, seconds: 2)
+            history?.flush()
+            history = nil
+        }
+        let backup = try? Data(contentsOf: pending)
+        let recovered = HistoryStore(file: file, defaults: MemoryDefaults())
+        guard recovered.events.map(\.seconds) == [4, 2], recovered.events.first?.id == id,
+              let backup, !FileManager.default.fileExists(atPath: pending.path) else {
+            throw Failure("Locked exit lost or duplicated the last plays: \(recovered.events.map(\.seconds))")
+        }
+        var updated = recovered.events[1]
+        updated.seconds = 6
+        try JSONEncoder().encode([updated]).write(to: pending, options: .withoutOverwriting)
+        let advanced = HistoryStore(file: file, defaults: MemoryDefaults())
+        advanced.listened(first, seconds: 5)
+        advanced.flush()
+        let latest = advanced.events
+        try backup.write(to: pending, options: .withoutOverwriting)
+        let read = HistoryStore(file: file, defaults: MemoryDefaults())
+        guard read.events.map(\.id) == latest.map(\.id), read.events.map(\.seconds) == [4, 6, 5] else {
+            throw Failure("Replaying an acknowledged batch duplicated or reordered events")
+        }
+    }
+
+    private static func checkTerminationSave(_ root: URL) async throws {
+        let file = root.appending(path: "save-failure.json")
+        let history = HistoryStore(file: file, defaults: MemoryDefaults())
+        let song = ArchitectureCheck.track("unwritten")
+        history.listened(song, seconds: 2)
+        let db = file.appendingPathExtension("sqlite")
+        let backup = file.appendingPathExtension("pending")
+        try FileManager.default.createDirectory(at: db, withIntermediateDirectories: false)
+        try FileManager.default.createDirectory(at: backup, withIntermediateDirectories: false)
+        guard case .failed = await history.finishForTermination() else {
+            throw Failure("Quit reported success when neither destination was writable")
+        }
+        let settings = MemoryDefaults()
+        let library = LibraryStore(storageURL: root.appending(path: "save-failure-library.json"))
+        let state = AppState(library: library, history: history, preferences: Preferences(defaults: settings),
+                             playback: PlaybackController(library: library, defaults: settings, mode: .offline))
+        let shouldQuit = await withCheckedContinuation { continuation in
+            state.prepareToQuit(confirmDiscard: { _ in false }) { continuation.resume(returning: $0) }
+        }
+        guard !shouldQuit else { throw Failure("A failed write must allow cancelling quit") }
+        try FileManager.default.moveItem(at: db, to: root.appending(path: "db-blocker"))
+        try FileManager.default.moveItem(at: backup, to: root.appending(path: "backup-blocker"))
+        history.listened(song, seconds: 3)
+        guard case .committed = await history.finishForTermination(),
+              HistoryStore(file: file, defaults: MemoryDefaults()).events.map(\.seconds) == [5] else {
+            throw Failure("A failed quit did not retain the active event for retry")
+        }
+    }
+
+    private static func checkUnreadableRecovery(_ root: URL) async throws {
+        let file = root.appending(path: "damaged-recovery.json")
+        let pending = file.appendingPathExtension("pending")
+        let oldBytes = Data("invalid recovery".utf8)
+        let song = ArchitectureCheck.track("saved")
+        let initial = HistoryStore(file: file, defaults: MemoryDefaults())
+        initial.listened(song, seconds: 1)
+        initial.flush()
+        try oldBytes.write(to: pending, options: .withoutOverwriting)
+        let reopened = HistoryStore(file: file, defaults: MemoryDefaults())
+        reopened.listened(song, seconds: 2)
+        guard case .committed = await reopened.finishForTermination(),
+              try Data(contentsOf: pending) == oldBytes,
+              HistoryStore(file: file, defaults: MemoryDefaults()).events.map(\.seconds) == [1, 2] else {
+            throw Failure("An unreadable backup blocked a healthy SQLite journal or was overwritten")
+        }
+    }
+
+    private static func checkFailedBackupUpdate(_ root: URL) async throws {
+        let file = root.appending(path: "retry-backup.json")
+        let pending = file.appendingPathExtension("pending")
+        let db = file.appendingPathExtension("sqlite")
+        let history = HistoryStore(file: file, defaults: MemoryDefaults())
+        let song = ArchitectureCheck.track("retry")
+        try FileManager.default.createDirectory(at: db, withIntermediateDirectories: false)
+        history.listened(song, seconds: 1)
+        guard case .staged = await history.finishForTermination() else { throw Failure("No backup on write failure") }
+        try FileManager.default.moveItem(at: pending, to: root.appending(path: "first-backup"))
+        guard case .staged = await history.finishForTermination(),
+              FileManager.default.fileExists(atPath: pending.path) else {
+            throw Failure("Quit acknowledged a missing backup")
+        }
+        try FileManager.default.moveItem(at: pending, to: root.appending(path: "second-backup"))
+        try FileManager.default.createDirectory(at: pending, withIntermediateDirectories: false)
+        guard case .failed = await history.finishForTermination() else {
+            throw Failure("Quit acknowledged an unreadable backup without new progress")
+        }
+        history.listened(song, seconds: 2)
+        for _ in 0..<2 {
+            guard case .failed = await history.finishForTermination() else {
+                throw Failure("A failed backup update was incorrectly acknowledged on retry")
+            }
+        }
+        try FileManager.default.moveItem(at: db, to: root.appending(path: "blocked-retry"))
+        guard case .committed = await history.finishForTermination(),
+              FileManager.default.fileExists(atPath: pending.path),
+              HistoryStore(file: file, defaults: MemoryDefaults()).events.map(\.seconds) == [3] else {
+            throw Failure("Retry removed an unrelated path or dropped outstanding progress")
+        }
+    }
+
+    private static func checkModalQuit(_ root: URL) async throws {
+        let file = root.appending(path: "modal-quit.json")
+        let defaults = MemoryDefaults()
+        let history = HistoryStore(file: file, defaults: defaults)
+        history.listened(ArchitectureCheck.track("modal"), seconds: 5)
+        let library = LibraryStore(storageURL: root.appending(path: "modal-library.json"))
+        let state = AppState(library: library, history: history, preferences: Preferences(defaults: defaults),
+                             playback: PlaybackController(library: library, defaults: defaults, mode: .offline))
+        let replied: Bool = await withCheckedContinuation { continuation in
+            DispatchQueue.main.async {
+                var accepted = false
+                let timeout = Timer(timeInterval: 2, repeats: false) { _ in CFRunLoopStop(CFRunLoopGetMain()) }
+                RunLoop.main.add(timeout, forMode: .modalPanel)
+                state.prepareToQuit(confirmDiscard: { _ in false }) { shouldQuit in
+                    accepted = shouldQuit
+                    CFRunLoopStop(CFRunLoopGetMain())
+                }
+                _ = RunLoop.main.run(mode: .modalPanel, before: Date().addingTimeInterval(2))
+                timeout.invalidate()
+                continuation.resume(returning: accepted)
+            }
+        }
+        guard replied, HistoryStore(file: file, defaults: defaults).events.map(\.seconds) == [5] else {
+            throw Failure("No reply during AppKit's modal termination loop")
+        }
+    }
+
+    private static func checkAsyncQuitUnderLock(_ root: URL) async throws {
+        let file = root.appending(path: "async-exit.json")
+        let history = HistoryStore(file: file, defaults: MemoryDefaults())
+        let track = ArchitectureCheck.track("async")
+        history.listened(track, seconds: 1)
+        history.flush()
+        var db: OpaquePointer?
+        defer { sqlite3_close(db) }
+        guard sqlite3_open(file.appendingPathExtension("sqlite").path, &db) == SQLITE_OK,
+              sqlite3_exec(db, "BEGIN EXCLUSIVE", nil, nil, nil) == SQLITE_OK else {
+            throw CocoaError(.fileLocking)
+        }
+        history.listened(track, seconds: 2)
+        let save = Task.immediate { @MainActor in await history.finishForTermination() }
+        try await Task.sleep(for: .milliseconds(30))
+        guard sqlite3_exec(db, "COMMIT", nil, nil, nil) == SQLITE_OK,
+              case .committed = await save.value,
+              !FileManager.default.fileExists(atPath: file.appendingPathExtension("pending").path),
+              HistoryStore(file: file, defaults: MemoryDefaults()).events.map(\.seconds) == [3] else {
+            throw Failure("Quit blocked the main actor or missed a transient lock release")
+        }
+    }
+
+    private static func checkQuitDuringRestore(_ root: URL) throws {
+        let file = root.appending(path: "locked-restore.json")
+        let song = ArchitectureCheck.track("song")
+        let initial = HistoryStore(file: file, defaults: MemoryDefaults())
+        initial.listened(song, seconds: 3)
+        initial.flush()
+        try withExclusiveLock(on: file) {
+            for seconds in [2.0, 4.0] {
+                let history = HistoryStore(file: file, defaults: MemoryDefaults())
+                history.listened(song, seconds: seconds)
+                history.flush()
+            }
+        }
+        let read = HistoryStore(file: file, defaults: MemoryDefaults())
+        guard read.events.map(\.seconds) == [3, 2, 4] else {
+            throw Failure("Successive exits during restoration lost pending events")
+        }
+    }
+
+    private struct Failure: Error, CustomStringConvertible {
+        let description: String
+        init(_ description: String) { self.description = description }
     }
 
     private static func checkBusyJournal(_ root: URL) async throws {

@@ -75,6 +75,7 @@
 "Could not read %lld items." = "تعذرت قراءة بعض العناصر (العدد: %lld).";
 "Could not read 1 item." = "تعذرت قراءة عنصر واحد.";
 "Could not read the library index. %@" = "تعذرت قراءة فهرس المكتبة. ⁨%@⁩";
+"Could not save listening history." = "تعذر حفظ سجل الاستماع.";
 "Could not save the library index. %@" = "تعذر حفظ فهرس المكتبة. ⁨%@⁩";
 "Couldn't play %@. %@" = "تعذر تشغيل ⁨%@⁩. ⁨%@⁩";
 "Cover art" = "صورة الغلاف";
@@ -220,6 +221,7 @@
 "Previous track" = "الأغنية السابقة";
 "Quality" = "الجودة";
 "Queue" = "قائمة الانتظار";
+"Quit Without Saving" = "إنهاء دون حفظ";
 "Ready" = "جاهز";
 "Recent Searches" = "عمليات البحث الأخيرة";
 "Recently Added" = "المضافة مؤخرًا";
