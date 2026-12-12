@@ -211,6 +211,7 @@ nonisolated enum LyricsTTMLParser {
     private struct Text {
         var builder = LyricsTextBuilder()
         var pendingSpace = false
+        private var atLineStart = true
         private var edges = LyricsTextBuilder.Edges.trim
 
         func finish() -> (text: String, words: [LyricsWord]) {
@@ -218,20 +219,23 @@ nonisolated enum LyricsTTMLParser {
         }
 
         mutating func append(_ value: String, space: Space) {
+            guard !value.isEmpty else { return }
             if space == .preserve {
                 edges = .preserve
-                if pendingSpace { builder.append(" ") }
+                if pendingSpace && !value.hasPrefix("\n") { builder.append(" ") }
                 pendingSpace = false
                 builder.append(value.replacingOccurrences(of: "\t", with: " "))
+                atLineStart = value.hasSuffix("\n")
                 return
             }
             for character in value {
                 if character.isWhitespace {
-                    pendingSpace = builder.count > 0
+                    pendingSpace = !atLineStart
                 } else {
                     if pendingSpace { builder.append(" ") }
                     builder.append(String(character))
                     pendingSpace = false
+                    atLineStart = false
                 }
             }
         }
@@ -239,6 +243,7 @@ nonisolated enum LyricsTTMLParser {
         mutating func newLine() {
             if builder.count > 0 { builder.append("\n") }
             pendingSpace = false
+            atLineStart = true
         }
     }
 

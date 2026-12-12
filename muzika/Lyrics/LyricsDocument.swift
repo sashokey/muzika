@@ -42,7 +42,8 @@ nonisolated struct LyricsLine: Identifiable, Sendable, Equatable {
     }
 
     static func knownWordEnd(_ words: [LyricsWord], in text: String) -> Double? {
-        guard words.map(\.range.upperBound).max() == text.count,
+        guard !words.isEmpty, let last = text.lastIndex(where: { !$0.isWhitespace }),
+              words.lazy.map(\.range.upperBound).max() == text.distance(from: text.startIndex, to: text.index(after: last)),
               words.allSatisfy({ $0.end != nil }) else { return nil }
         return words.compactMap(\.end).max()
     }

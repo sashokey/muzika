@@ -291,6 +291,18 @@ private struct InstrumentalTransitionCheck {
         try expect(lines.map(\.text) == ["  One  two\nThree  ", "One two  three", "Four five", "  🎶  six"],
                    "TTML ignored xml:space inheritance or normalization")
         try expect(lines.last?.words.first?.range == 2..<3, "Preserved spaces shifted a timed Unicode word")
+        let timed = """
+        <tt xmlns:itunes="http://music.apple.com/lyric-ttml-internal"><body><div>
+        <p xml:space="preserve"><span begin="1s" dur="1s">🎶  </span></p>
+        <p begin="6s" dur="1s">Next</p>
+        </div></body></tt>
+        """
+        let result = try require(LyricsParser.parse(timed), "Missing spaced timing fixture")
+        let nested = #"<tt xml:space="preserve"><body><div><p>A&#10;<span xml:space="default">  🎶  </span>&#10;B</p></div></body></tt>"#
+        let actual = LyricsParser.parse(nested)?.lines.first?.text
+        try expect(result.lines.first?.end == 2 && result.activeLine(at: 3) == nil &&
+                   result.gap(at: 3)?.start == 2 && actual == "A\n🎶\nB",
+                   "Incorrect timing or mixed whitespace: end=\(String(describing: result.lines.first?.end)), text=\(String(reflecting: actual))")
     }
 
     private func checkSequentialTiming() throws {
