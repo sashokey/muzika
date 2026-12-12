@@ -165,7 +165,7 @@ struct Scrubber: View {
     var body: some View {
         if followsPlaybackClock {
             SmoothSeekSlider(
-                duration: duration, snapshot: playback.position, entryID: playback.currentEntryID,
+                duration: duration, snapshot: playback.displayedPosition, entryID: playback.currentEntryID,
                 playing: playback.playing, isVisible: isVisible && scenePhase != .background,
                 reduceMotion: reduceMotion, controlSize: controlSize, seekRevision: playback.seekRevision,
                 isRendering: { playback.isRendering }, livePosition: { playback.livePosition },
@@ -176,7 +176,7 @@ struct Scrubber: View {
             )
             .frame(height: controlSize == .large || controlSize == .extraLarge ? 20 : 16)
         } else {
-            slider(position: playback.position)
+            slider(position: playback.displayedPosition)
         }
     }
 
@@ -196,7 +196,7 @@ struct Scrubber: View {
             }
         }
         .labelsHidden()
-        .accessibilityValue(elapsedLabel(editingTime ?? playback.position))
+        .accessibilityValue(elapsedLabel(editingTime ?? position))
     }
 }
 

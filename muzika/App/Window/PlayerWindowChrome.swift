@@ -65,7 +65,6 @@ final class PlayerWindowToolbar {
 }
 
 struct PlayerWindowProbe: NSViewRepresentable {
-    var visibility: (Bool) -> Void
     var topPadding: (CGFloat?) -> Void
     var reserveLibraryToolbar: (CGFloat?) -> Void
     var prepared: () -> Bool
@@ -73,7 +72,6 @@ struct PlayerWindowProbe: NSViewRepresentable {
     func makeNSView(context: Context) -> PlayerWindowProbeView { PlayerWindowProbeView() }
 
     func updateNSView(_ view: PlayerWindowProbeView, context: Context) {
-        view.visibility = visibility
         view.topPadding = topPadding
         view.reserveLibraryToolbar = reserveLibraryToolbar
         view.prepared = prepared
@@ -90,7 +88,6 @@ final class PlayerWindowProbeView: NSView {
         forContentRect: .zero, styleMask: [.titled, .closable, .miniaturizable, .resizable]
     ).height
 
-    var visibility: ((Bool) -> Void)?
     var topPadding: ((CGFloat?) -> Void)?
     var reserveLibraryToolbar: ((CGFloat?) -> Void)?
     var prepared: (() -> Bool)?
@@ -109,12 +106,6 @@ final class PlayerWindowProbeView: NSView {
             toolbar.restore()
             return
         }
-        NotificationCenter.default.addObserver(
-            self, selector: #selector(updateVisibility),
-            name: NSWindow.didChangeOcclusionStateNotification, object: window
-        )
-        DispatchQueue.main.async { [weak self] in self?.updateVisibility() }
-
         let changes = [
             NSWindow.didEnterFullScreenNotification, NSWindow.didExitFullScreenNotification,
             NSWindow.didChangeScreenNotification, NSWindow.didMoveNotification
@@ -135,7 +126,6 @@ final class PlayerWindowProbeView: NSView {
 
     func detach() {
         let releaseReservation = reserveLibraryToolbar
-        visibility = nil
         topPadding = nil
         reserveLibraryToolbar = nil
         prepared = nil
@@ -143,10 +133,6 @@ final class PlayerWindowProbeView: NSView {
         NotificationCenter.default.removeObserver(self)
         toolbar.restore()
         DispatchQueue.main.async { releaseReservation?(nil) }
-    }
-
-    @objc private func updateVisibility() {
-        visibility?(window?.occlusionState.contains(.visible) == true)
     }
 
     @objc private func windowGeometryChanged(_ notification: Notification) {

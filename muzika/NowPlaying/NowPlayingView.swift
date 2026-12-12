@@ -3,6 +3,7 @@ import SwiftUI
 
 struct NowPlayingView: View {
     @Bindable var state: AppState
+    let visibleWindow: Bool
     var openingAnimation: Animation?
     var reserveLibraryToolbar: (CGFloat?) -> Void = { _ in }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -13,7 +14,6 @@ struct NowPlayingView: View {
     @State private var paletteTrackID: AudioTrack.ID?
     @State private var editingTime: Double?
     @State private var windowPrepared = false
-    @State private var visibleWindow = false
     @State private var fullscreenTopPadding: CGFloat?
     @State private var presentingAudioInfo = false
     @MainActor
@@ -45,7 +45,7 @@ struct NowPlayingView: View {
             .onChange(of: state.playback.currentEntryID) { _, _ in editingTime = nil }
             .background {
                 PlayerWindowProbe(
-                    visibility: { visibleWindow = $0 }, topPadding: { fullscreenTopPadding = $0 },
+                    topPadding: { fullscreenTopPadding = $0 },
                     reserveLibraryToolbar: reserveLibraryToolbar,
                     prepared: {
                         guard state.showingPlayer else { return false }
@@ -304,7 +304,7 @@ struct NowPlayingView: View {
                         highlighting: state.preferences.animatesWordHighlighting ? .progressive : .immediate,
                         automaticallyScrollsUntimedLyrics: state.preferences.automaticallyScrollsUntimedLyrics,
                         seek: state.playback.seek(to:), topOverflow: topOverflow,
-                        positionSnapshot: { state.playback.position }, duration: state.playback.current?.duration,
+                        positionSnapshot: { state.playback.displayedPosition }, duration: state.playback.current?.duration,
                         bottomClearance: panelControlsHeight + 12, isWindowVisible: visibleWindow,
                         untimedPlacement: .init(firstLine: state.preferences.untimedFirstLine,
                                                 lastLine: state.preferences.untimedLastLine)

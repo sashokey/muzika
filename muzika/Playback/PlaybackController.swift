@@ -10,7 +10,9 @@ final class PlaybackController {
         didSet { sessions.invalidate() }
     }
     private(set) var currentEntryID: UUID?
-    private(set) var position = 0.0
+    @ObservationIgnored private(set) var position = 0.0
+    private(set) var displayedPosition = 0.0
+    @ObservationIgnored private var progressUpdatesEnabled = true
     private(set) var seekRevision: UInt64 = 0
     let timeLabels = PlaybackTimeLabels()
     private(set) var playing = false
@@ -108,6 +110,12 @@ final class PlaybackController {
     }
 
     var isRendering: Bool { playing && transport?.isRendering == true }
+
+    func setProgressUpdatesEnabled(_ enabled: Bool) {
+        guard progressUpdatesEnabled != enabled else { return }
+        progressUpdatesEnabled = enabled
+        if enabled { updateDisplayedProgress() }
+    }
 
     private var transport: (any PlaybackTransport)? { router.transport }
 
@@ -534,7 +542,12 @@ final class PlaybackController {
 
     private func updatePosition(_ seconds: Double) {
         position = seconds
-        timeLabels.update(position: seconds, duration: current?.duration ?? 0)
+        if progressUpdatesEnabled { updateDisplayedProgress() }
+    }
+
+    private func updateDisplayedProgress() {
+        displayedPosition = position
+        timeLabels.update(position: position, duration: current?.duration ?? 0)
     }
 
     private func boundedPosition(_ seconds: Double) -> Double {

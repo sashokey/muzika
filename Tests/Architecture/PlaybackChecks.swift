@@ -1,6 +1,8 @@
+import AppKit
 import AVFAudio
 import Foundation
 import Observation
+import SwiftUI
 import Synchronization
 
 @MainActor
@@ -25,6 +27,7 @@ enum PlaybackChecks {
         try await checkUnchangedMetadata(directory, preservingTime: true, check)
         try await checkPrimedReplacement(directory, check)
         try await checkDismissalAndSettings(directory, check)
+        try await checkWindowVisibility(directory, check)
         if !failures.isEmpty {
             FileHandle.standardError.write(Data((failures.joined(separator: "\n") + "\n").utf8))
             exit(1)
@@ -50,6 +53,81 @@ enum PlaybackChecks {
             ArchitectureCheck.require(.now < deadline, "Offline playback did not reach \(seconds)")
             if try !playback.renderOffline() { await Task.yield() }
         }
+    }
+
+    private final class PlaybackWindow: NSWindow {
+        override var occlusionState: OcclusionState { exposed ? .visible : [] }
+        var exposed = false {
+            didSet { NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: self) }
+        }
+    }
+
+    private static func checkWindowVisibility(_ root: URL, _ check: Check) async throws {
+        _ = NSApplication.shared.setActivationPolicy(.prohibited)
+        let library = try await makeLibrary(root, "visibility", count: 2)
+        let defaults = MemoryDefaults()
+        let playback = PlaybackController(library: library, defaults: defaults, mode: .offline)
+        let history = HistoryStore(file: root.appending(path: "visibility-history.json"), defaults: defaults)
+        let state = AppState(library: library, history: history, preferences: Preferences(defaults: defaults), playback: playback)
+        let window = PlaybackWindow(contentRect: CGRect(x: 0, y: 0, width: 1100, height: 800),
+                                    styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: true)
+        let host = NSHostingView(rootView: MainWindow(state: state)
+            .defaultAppStorage(defaults)
+            .environment(\.scenePhase, .inactive))
+        window.contentView = host
+        defer {
+            window.contentView = nil
+            playback.dismiss()
+        }
+        func settle() async throws {
+            host.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(150))
+            host.layoutSubtreeIfNeeded()
+        }
+        func seekSlider(in view: NSView) -> NativeSeekSlider? {
+            if let slider = view as? NativeSeekSlider { return slider }
+            for child in view.subviews {
+                if let slider = seekSlider(in: child) { return slider }
+            }
+            return nil
+        }
+
+        try await settle()
+        playback.addToQueue(library.tracks, next: false)
+        playback.seek(to: 1.25)
+        try await settle()
+        check(playback.displayedPosition == 0 && playback.timeLabels.elapsedSecond == 0,
+              "An initially occluded library updated its display clock")
+        window.exposed = true
+        try await settle()
+        check(playback.displayedPosition == 1.25 && playback.timeLabels.elapsedSecond == 1,
+              "An inactive visible library did not resync")
+        state.showPlayer()
+        try await settle()
+        guard let slider = seekSlider(in: host), slider.doubleValue == 1.25 else {
+            check(false, "Now Playing did not show the current position")
+            return
+        }
+        window.exposed = false
+        try await settle()
+        playback.togglePlayback()
+        try await render(playback, until: 2.1)
+        try await settle()
+        check(playback.playing && playback.position >= 2.1, "Occlusion stopped audio progress")
+        check(slider.doubleValue == 1.25 && playback.timeLabels.elapsedSecond == 1,
+              "Hidden playback updated the slider or time labels")
+        playback.next()
+        playback.togglePlayback()
+        playback.seek(to: 0.75)
+        try await settle()
+        check(playback.currentEntryID == playback.queue[1].id && playback.position == 0.75 && !playback.playing,
+              "Hidden track change, pause or seek failed")
+        check(slider.doubleValue == 1.25, "Changing tracks restarted the hidden slider")
+        window.exposed = true
+        try await settle()
+        check(slider.doubleValue == 0.75 && playback.timeLabels.elapsedSecond == 0,
+              "Showing a paused player did not restore the new track position")
+        check(!window.isVisible && !window.isKeyWindow, "Playback checks displayed a window")
     }
 
     private static func checkManualNext(_ root: URL, _ check: Check) async throws {

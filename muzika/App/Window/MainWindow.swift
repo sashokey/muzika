@@ -11,6 +11,7 @@ struct MainWindow: View {
     @State private var shortcutMonitor: Any?
     @State private var showDrop = false
     @State private var libraryToolbarInset: CGFloat?
+    @State private var visibleWindow = false
 
     var body: some View {
         let scanSchedule = state.scanSchedule
@@ -19,7 +20,7 @@ struct MainWindow: View {
             GeometryReader { geometry in
                 let inset = geometry.safeAreaInsets.top
                 LibraryShell(
-                    state: state, playbackArtworkIsVisible: !state.showingPlayer,
+                    state: state, playbackArtworkIsVisible: visibleWindow && !state.showingPlayer,
                     titlebarInset: state.showingPlayer ? 0 : inset,
                     detailWidth: max(0, geometry.size.width - BrowseLayout.detailLeadingInset),
                     onRouteChange: {
@@ -37,7 +38,7 @@ struct MainWindow: View {
             .allowsHitTesting(!state.showingPlayer)
 
             if state.showingPlayer, state.playback.current != nil {
-                NowPlayingView(state: state, openingAnimation: playerAnimation) { inset in
+                NowPlayingView(state: state, visibleWindow: visibleWindow, openingAnimation: playerAnimation) { inset in
                     if inset != nil || !state.showingPlayer { libraryToolbarInset = inset }
                 }
                     .transition(.asymmetric(insertion: .identity, removal: .opacity))
@@ -50,6 +51,12 @@ struct MainWindow: View {
         .controlSize(state.preferences.largerInterface ? .large : controlSize)
         .frame(minWidth: 690, minHeight: 520)
         .libraryWindowTitlebar(showsTitle: !state.showingPlayer)
+        .background {
+            WindowVisibilityReader { visibleWindow = $0 }
+        }
+        .onChange(of: visibleWindow, initial: true) {
+            state.playback.setProgressUpdatesEnabled(visibleWindow)
+        }
         .overlay(alignment: .topTrailing) {
             if state.importing {
                 ProgressView("Opening audio…")
@@ -72,6 +79,7 @@ struct MainWindow: View {
         .task(id: scanSchedule) { await state.runScheduledScans(scanSchedule) }
         .onAppear { installKeyboard() }
         .onDisappear {
+            state.playback.setProgressUpdatesEnabled(false)
             if let shortcutMonitor { NSEvent.removeMonitor(shortcutMonitor) }
             shortcutMonitor = nil
         }
@@ -135,5 +143,34 @@ struct MainWindow: View {
             state.open(results.withLock { $0.compactMap { $0 } })
         }
         return true
+    }
+}
+
+private struct WindowVisibilityReader: NSViewRepresentable {
+    let onChange: (Bool) -> Void
+
+    func makeNSView(context: Context) -> Observer { Observer() }
+
+    func updateNSView(_ view: Observer, context: Context) {
+        view.onChange = onChange
+    }
+
+    final class Observer: NSView {
+        var onChange: ((Bool) -> Void)?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            let center = NotificationCenter.default
+            center.removeObserver(self)
+            if let window {
+                center.addObserver(self, selector: #selector(reportVisibility),
+                                   name: NSWindow.didChangeOcclusionStateNotification, object: window)
+            }
+            DispatchQueue.main.async { [weak self] in self?.reportVisibility() }
+        }
+
+        @objc private func reportVisibility() {
+            onChange?(window?.occlusionState.contains(.visible) == true)
+        }
     }
 }
