@@ -31,6 +31,7 @@ private struct InstrumentalTransitionCheck {
     }
 
     private func run() async throws {
+        try checkSpacePolicy()
         try checkSequentialTiming()
         try await checkLoading()
         let rect = CGRect(x: 0, y: 0, width: 460, height: 400)
@@ -275,6 +276,21 @@ private struct InstrumentalTransitionCheck {
         host.rootView = panel(visible: true, phase: .active)
         host.layoutSubtreeIfNeeded()
         try await check(true, "Reactivating timed lyrics did not restart playback updates")
+    }
+
+    private func checkSpacePolicy() throws {
+        let xml = """
+        <tt xmlns="http://www.w3.org/ns/ttml" xml:space="preserve"><body><div>
+        <p>  One  two&#10;Three&#9; </p>
+        <p><span xml:space="default">One     two</span>  three</p>
+        <p xml:space="default">  Four    five  </p>
+        <p xml:space="default"><span xml:space="preserve" begin="1s" dur="2s">  🎶  </span>six</p>
+        </div></body></tt>
+        """
+        let lines = try require(LyricsParser.parse(xml)?.lines, "Missing TTML whitespace sample")
+        try expect(lines.map(\.text) == ["  One  two\nThree  ", "One two  three", "Four five", "  🎶  six"],
+                   "TTML ignored xml:space inheritance or normalization")
+        try expect(lines.last?.words.first?.range == 2..<3, "Preserved spaces shifted a timed Unicode word")
     }
 
     private func checkSequentialTiming() throws {

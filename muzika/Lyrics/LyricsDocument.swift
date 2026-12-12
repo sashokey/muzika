@@ -192,10 +192,14 @@ nonisolated struct LyricsTextBuilder {
         marks.append(Mark(range: lower..<count, start: start, end: end))
     }
 
-    func finish() -> (text: String, words: [LyricsWord]) {
-        guard let first = text.firstIndex(where: { !$0.isWhitespace }),
-              let last = text.lastIndex(where: { !$0.isWhitespace }) else { return ("", []) }
-        let characters = text[first...last]
+    enum Edges { case trim, preserve }
+
+    func finish(edges: Edges = .trim) -> (text: String, words: [LyricsWord]) {
+        guard let initial = text.firstIndex(where: { !$0.isWhitespace }),
+              let final = text.lastIndex(where: { !$0.isWhitespace }) else { return ("", []) }
+        let first = edges == .preserve ? text.startIndex : initial
+        let end = edges == .preserve ? text.endIndex : text.index(after: final)
+        let characters = text[first..<end]
         let trimmed = String(characters)
         guard !marks.isEmpty else { return (trimmed, []) }
 

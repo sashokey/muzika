@@ -1,6 +1,10 @@
 import Foundation
 
 nonisolated enum LyricsTTMLParser {
+    private enum Space: String {
+        case `default`, preserve
+    }
+
     private final class Element {
         enum Content {
             case text(String)
@@ -9,12 +13,14 @@ nonisolated enum LyricsTTMLParser {
 
         let name: String
         let attributes: [String: String]
+        let space: Space
         var contents: [Content] = []
         var interval = Interval(begin: 0, end: nil, hasBegin: false)
 
-        init(name: String, attributes: [String: String]) {
+        init(name: String, attributes: [String: String], inheritedSpace: Space) {
             self.name = Self.localName(name)
             self.attributes = attributes
+            space = attributes["xml:space"].flatMap(Space.init(rawValue:)) ?? inheritedSpace
         }
 
         subscript(attribute: String) -> String? {
@@ -42,7 +48,7 @@ nonisolated enum LyricsTTMLParser {
                 parser.abortParsing()
                 return
             }
-            let node = Element(name: elementName, attributes: attributes)
+            let node = Element(name: elementName, attributes: attributes, inheritedSpace: stack.last?.space ?? .default)
             if let parent = stack.last {
                 parent.contents.append(.element(node))
             } else {
@@ -205,8 +211,20 @@ nonisolated enum LyricsTTMLParser {
     private struct Text {
         var builder = LyricsTextBuilder()
         var pendingSpace = false
+        private var edges = LyricsTextBuilder.Edges.trim
 
-        mutating func append(_ value: String) {
+        func finish() -> (text: String, words: [LyricsWord]) {
+            builder.finish(edges: edges)
+        }
+
+        mutating func append(_ value: String, space: Space) {
+            if space == .preserve {
+                edges = .preserve
+                if pendingSpace { builder.append(" ") }
+                pendingSpace = false
+                builder.append(value.replacingOccurrences(of: "\t", with: " "))
+                return
+            }
             for character in value {
                 if character.isWhitespace {
                     pendingSpace = builder.count > 0
@@ -274,7 +292,7 @@ nonisolated enum LyricsTTMLParser {
         var fields: [Purpose: Text] = [:]
         var background: [Element] = []
         collect(node, purpose: .original, fields: &fields, background: &background)
-        let original = fields[.original]?.builder.finish()
+        let original = fields[.original]?.finish()
         if let original, !original.text.isEmpty {
             let key = node["key"] ?? node["id"] ?? ""
             for purpose in [Purpose.translation, .pronunciation] where fields[purpose] == nil {
@@ -283,8 +301,8 @@ nonisolated enum LyricsTTMLParser {
                     collect(extra, purpose: purpose, fields: &fields, background: &background)
                 }
             }
-            let translation = fields[.translation]?.builder.finish()
-            let pronunciation = fields[.pronunciation]?.builder.finish()
+            let translation = fields[.translation]?.finish()
+            let pronunciation = fields[.pronunciation]?.finish()
             lines.append(LyricsLine(
                 id: lines.count, text: original.text,
                 start: interval.hasBegin ? interval.begin : original.words.map(\.start).min(),
@@ -299,7 +317,7 @@ nonisolated enum LyricsTTMLParser {
             var fields: [Purpose: Text] = [:]
             var nested: [Element] = []
             collect(element, purpose: .original, fields: &fields, background: &nested)
-            guard let value = fields[.original]?.builder.finish(), !value.text.isEmpty else { continue }
+            guard let value = fields[.original]?.finish(), !value.text.isEmpty else { continue }
             lines.append(LyricsLine(
                 id: lines.count, text: value.text, start: span.hasBegin ? span.begin : value.words.map(\.start).min(),
                 end: lineEnd(element, text: value.text, words: value.words),
@@ -325,7 +343,7 @@ nonisolated enum LyricsTTMLParser {
         for content in node.contents {
             switch content {
             case .text(let value):
-                fields[purpose, default: Text()].append(value)
+                fields[purpose, default: Text()].append(value, space: node.space)
             case .element(let child):
                 if child.name == "br" {
                     fields[purpose, default: Text()].newLine()
