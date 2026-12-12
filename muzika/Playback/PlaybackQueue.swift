@@ -1,6 +1,6 @@
 import Foundation
 
-nonisolated struct QueueEntry: Identifiable, Codable, Hashable, Sendable {
+nonisolated struct QueueEntry: Identifiable, Hashable, Sendable {
     let id: UUID
     let track: AudioTrack
 
@@ -10,7 +10,7 @@ nonisolated struct QueueEntry: Identifiable, Codable, Hashable, Sendable {
     }
 }
 
-nonisolated enum RepeatMode: String, CaseIterable, Codable, Sendable {
+nonisolated enum RepeatMode: String, Codable, Sendable {
     case off, all, one
 }
 
