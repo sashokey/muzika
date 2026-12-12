@@ -317,7 +317,7 @@ final class Preferences {
         coverStyle = CoverStyle(rawValue: defaults.string(forKey: "playback.coverStyle") ?? "") ?? .card
         lyricsSize = defaults.object(forKey: "lyrics.size") as? Double ?? 1
         lyricsBlur = defaults.object(forKey: "lyrics.blur") as? Bool ?? true
-        animatesWordHighlighting = defaults.object(forKey: "lyrics.animatesWordHighlighting") as? Bool ?? true
+        animatesWordHighlighting = defaults.bool(forKey: "lyrics.animatesWordHighlighting")
         automaticallyScrollsUntimedLyrics = defaults.object(forKey: "lyrics.autoScrollUntimed") as? Bool ?? true
         untimedFirstLine = .init(rawValue: defaults.string(forKey: Self.untimedFirstLineKey) ?? "") ?? .center
         untimedLastLine = .init(rawValue: defaults.string(forKey: Self.untimedLastLineKey) ?? "") ?? .center

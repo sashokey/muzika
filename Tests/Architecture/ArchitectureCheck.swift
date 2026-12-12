@@ -55,6 +55,7 @@ enum ArchitectureCheck {
               "Continue listening did not use the injected preferences")
         checkQualitySorting(check)
         checkUntimedLyricsPreferences(check)
+        checkWordHighlightingPreference(check)
         check(PreferencesItem.matching("GPL-3.0").isEmpty,
               "Search returned a license row with no bundled license")
         if !failures.isEmpty {
@@ -88,6 +89,18 @@ enum ArchitectureCheck {
         defaults.set("top", forKey: "lyrics.untimedLastLine")
         check(Preferences(defaults: defaults).untimedLastLine == .center,
               "An invalid last line position should fall back to Center")
+    }
+
+    @MainActor
+    private static func checkWordHighlightingPreference(_ check: (Bool, String) -> Void) {
+        let defaults = MemoryDefaults()
+        let preferences = Preferences(defaults: defaults)
+        check(!preferences.animatesWordHighlighting, "Animated word highlighting should default to off")
+        for enabled in [true, false] {
+            preferences.animatesWordHighlighting = enabled
+            check(Preferences(defaults: defaults).animatesWordHighlighting == enabled,
+                  "An explicit word highlighting choice should survive relaunch")
+        }
     }
 
     @MainActor
