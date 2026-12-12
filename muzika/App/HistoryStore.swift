@@ -28,13 +28,13 @@ struct TrackListening: Identifiable {
 @MainActor
 @Observable
 final class HistoryStore {
-    private(set) var events: [ListeningEvent]
+    private(set) var events: [ListeningEvent] = []
     var continueListening: Bool {
         didSet { defaults.set(continueListening, forKey: Self.continueKey) }
     }
     private static let continueKey = "appearance.continueListening"
     @ObservationIgnored private let defaults: UserDefaults
-    private var recentTrackIDs: [AudioTrack.ID]
+    private var recentTrackIDs: [AudioTrack.ID] = []
     private var homeRepeatGroups: HomeRepeatIndex.Groups = []
     private(set) var homeRepeatRefreshDate: Date?
     @ObservationIgnored private var homeRepeat = HomeRepeatIndex()
@@ -42,25 +42,66 @@ final class HistoryStore {
     @ObservationIgnored private var currentEventIndex: Int?
     @ObservationIgnored private let journal: HistoryJournal
     @ObservationIgnored private var firstChangedEvent: Int?
-    @ObservationIgnored private let canSave: Bool
+    @ObservationIgnored private var canSave = false
+    @ObservationIgnored private var recovery: Task<Void, Never>?
     @ObservationIgnored private var pendingSave: Task<Void, Never>?
 
-    init(file: URL? = nil, defaults: UserDefaults = .standard) {
-        self.defaults = defaults
-        continueListening = defaults.object(forKey: Self.continueKey) as? Bool ?? true
-        let target = file ?? URL.applicationSupportDirectory
+    convenience init() {
+        let target = URL.applicationSupportDirectory
             .appending(path: "muzika", directoryHint: .isDirectory)
             .appending(path: "listening.json")
-        let journal = HistoryJournal(file: target)
+        self.init(restoring: target, defaults: .standard)
+    }
+
+    private init(journal: HistoryJournal, defaults: UserDefaults) {
+        self.defaults = defaults
+        continueListening = defaults.object(forKey: Self.continueKey) as? Bool ?? true
         self.journal = journal
-        let loaded = journal.restore()
-        events = loaded.events
-        canSave = loaded.canSave
+    }
+
+    convenience init(file: URL, defaults: UserDefaults = .standard) {
+        self.init(journal: HistoryJournal(file: file), defaults: defaults)
+        if !apply(journal.restore()) { restoreInBackground() }
+    }
+
+    convenience init(restoring file: URL, defaults: UserDefaults) {
+        self.init(journal: HistoryJournal(file: file), defaults: defaults)
+        restoreInBackground()
+    }
+
+    isolated deinit {
+        recovery?.cancel()
+    }
+
+    private func restoreInBackground() {
+        recovery = Task { [weak self, journal] in
+            guard let snapshot = await journal.loadWhenAvailable(), !Task.isCancelled else { return }
+            _ = self?.apply(snapshot)
+        }
+    }
+
+    private func apply(_ snapshot: HistoryJournal.Snapshot) -> Bool {
+        let earlier: [ListeningEvent]
+        switch snapshot {
+        case .busy: return false
+        case .readOnly(let saved): earlier = saved
+        case .ready(let saved):
+            earlier = saved
+            canSave = true
+        }
+        recovery?.cancel()
+        recovery = nil
+        currentEventIndex = currentEventIndex.map { $0 + earlier.count }
+        firstChangedEvent = firstChangedEvent.map { $0 + earlier.count }
+        events.insert(contentsOf: earlier, at: 0)
         var seen = Set<AudioTrack.ID>()
-        recentTrackIDs = loaded.events.reversed().compactMap { event in
+        recentTrackIDs = events.reversed().compactMap { event in
             seen.insert(event.trackID).inserted ? event.trackID : nil
         }
+        homeRepeat = HomeRepeatIndex()
         refreshHomeRepeat()
+        if firstChangedEvent != nil { enqueueChanges() }
+        return true
     }
 
     func started(_ track: AudioTrack) {
@@ -185,6 +226,7 @@ final class HistoryStore {
     func flush() {
         pendingSave?.cancel()
         pendingSave = nil
+        if recovery != nil, firstChangedEvent != nil { _ = apply(journal.restore()) }
         enqueueChanges()
         journal.waitForWrites()
     }

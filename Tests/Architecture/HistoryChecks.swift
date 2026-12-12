@@ -1,10 +1,59 @@
 import Foundation
+import SQLite3
 
 @MainActor
 enum HistoryChecks {
     static func run(_ root: URL) async throws {
         try checkUnreadableLegacy(root)
+        try await checkBusyJournal(root)
         checkRepeatRanking()
+    }
+
+    private static func checkBusyJournal(_ root: URL) async throws {
+        let file = root.appending(path: "busy.json")
+        let old = ArchitectureCheck.track("old")
+        let new = ArchitectureCheck.track("new")
+        let initial = HistoryStore(file: file, defaults: MemoryDefaults())
+        initial.listened(old, seconds: 3)
+        initial.flush()
+        var db: OpaquePointer?
+        guard sqlite3_open(file.appendingPathExtension("sqlite").path, &db) == SQLITE_OK else {
+            throw CocoaError(.fileReadUnknown)
+        }
+        defer { sqlite3_close(db) }
+        ArchitectureCheck.require(sqlite3_exec(db, "BEGIN EXCLUSIVE", nil, nil, nil) == SQLITE_OK,
+                                  "Failed to lock the test history")
+        let start = ContinuousClock.now
+        let history = HistoryStore(file: file, defaults: MemoryDefaults())
+        let elapsed = start.duration(to: .now)
+        let background = HistoryStore(restoring: file, defaults: MemoryDefaults())
+        background.listened(new, seconds: 4)
+        try await Task.sleep(for: .milliseconds(50))
+        ArchitectureCheck.require(background.events.map(\.seconds) == [4], "The lock should still be held")
+        history.started(new)
+        history.listened(new, seconds: 1)
+        ArchitectureCheck.require(sqlite3_exec(db, "COMMIT", nil, nil, nil) == SQLITE_OK,
+                                  "Failed to unlock the test history")
+        history.listened(new, seconds: 1)
+        history.flush()
+        let read = HistoryStore(file: file, defaults: MemoryDefaults())
+        ArchitectureCheck.require(read.events.map(\.seconds) == [3, 2] && read.events.first?.id == initial.events.first?.id,
+                                  "A temporary SQLite lock disabled subsequent saves")
+        ArchitectureCheck.require(elapsed < .milliseconds(500), "History waited for the SQLite timeout on the main actor")
+        history.listened(new, seconds: 1)
+        history.flush()
+        let final = HistoryStore(file: file, defaults: MemoryDefaults())
+        ArchitectureCheck.require(final.events.map(\.seconds) == [3, 3], "Recovery lost the in-flight occurrence")
+        let deadline = ContinuousClock.now + .seconds(3)
+        while background.events.count < 2 && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        background.listened(new, seconds: 1)
+        background.flush()
+        let recovered = HistoryStore(file: file, defaults: MemoryDefaults())
+        ArchitectureCheck.require(recovered.events.map(\.seconds) == [3, 3, 5] &&
+                                  background.events.first?.id == initial.events.first?.id,
+                                  "Restoring in the background lost plays or duplicated the pending event")
     }
 
     private static func checkUnreadableLegacy(_ root: URL) throws {

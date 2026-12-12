@@ -13,13 +13,37 @@ nonisolated final class HistoryJournal: Sendable {
         database = file.appendingPathExtension("sqlite")
     }
 
-    func restore() -> (events: [ListeningEvent], canSave: Bool) {
+    enum Snapshot: Sendable {
+        case ready([ListeningEvent])
+        case readOnly([ListeningEvent])
+        case busy
+    }
+
+    private enum ReadFailure: Error {
+        case busy
+    }
+
+    func restore() -> Snapshot {
         let older = (try? JSONDecoder().decode([ListeningEvent].self, from: Data(contentsOf: legacy))) ?? []
         do {
-            return (older + (try readJournal()), true)
+            return .ready(older + (try readJournal()))
+        } catch ReadFailure.busy {
+            return .busy
         } catch {
-            return (older, false)
+            return .readOnly(older)
         }
+    }
+
+    @concurrent
+    func loadWhenAvailable() async -> Snapshot? {
+        var delay = Duration.milliseconds(100)
+        while !Task.isCancelled {
+            let snapshot = restore()
+            guard case .busy = snapshot else { return snapshot }
+            do { try await Task.sleep(for: delay) } catch { return nil }
+            delay = min(delay * 2, .seconds(2))
+        }
+        return nil
     }
 
     private func readJournal() throws -> [ListeningEvent] {
@@ -113,9 +137,16 @@ nonisolated final class HistoryJournal: Sendable {
         var handle: OpaquePointer?
         let status = sqlite3_open_v2(database.path, &handle, flags, nil)
         defer { sqlite3_close(handle) }
+        if status == SQLITE_BUSY || status == SQLITE_LOCKED { throw ReadFailure.busy }
         guard status == SQLITE_OK, let handle else { throw CocoaError(.fileReadUnknown) }
-        sqlite3_busy_timeout(handle, 1000)
-        try perform(handle)
+        if flags & SQLITE_OPEN_CREATE != 0 { sqlite3_busy_timeout(handle, 1000) }
+        do {
+            try perform(handle)
+        } catch {
+            let result = sqlite3_errcode(handle)
+            if result == SQLITE_BUSY || result == SQLITE_LOCKED { throw ReadFailure.busy }
+            throw error
+        }
     }
 
     private func withStatement(_ db: OpaquePointer, _ sql: String, perform: (OpaquePointer) throws -> Void) throws {
