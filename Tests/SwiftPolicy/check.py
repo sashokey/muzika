@@ -82,12 +82,16 @@ class SwiftPolicyTests(unittest.TestCase):
                     self.verify(path)
             shutil.copy(ROOT / path, self.root / path)
 
+    def test_no_mailbox_exemption(self):
+        (self.root / SPECTRUM).write_text("nonisolated final class SpectrumMailbox: @unchecked Sendable {}")
+        self.verify(SPECTRUM)
+
     def test_same_count_different_declaration(self):
-        self.replace(SPECTRUM, "class SpectrumMailbox:", "class DifferentMailbox:")
+        (self.root / SPECTRUM).write_text("final class DifferentMailbox: @unchecked Sendable {}")
         self.verify(SPECTRUM)
 
     def test_same_count_different_file(self):
-        (self.root / SPECTRUM).rename(self.root / "Tests/Moved.swift")
+        (self.root / "Tests/Moved.swift").write_text("final class SpectrumMailbox: @unchecked Sendable {}")
         self.verify("Tests/Moved.swift")
 
     def test_duplicate_and_nested_declarations(self):

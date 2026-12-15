@@ -513,11 +513,14 @@ enum PerformanceProbe {
         let format = PCMStreamFormat.format
         let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 144_000)!
         buffer.frameLength = buffer.frameCapacity
-        let channels = buffer.floatChannelData!
+        guard buffer.stride == 1, buffer.format.channelCount == 2,
+              let channels = unsafe buffer.floatChannelData else { throw PCMStreamError.unsupportedFormat }
+        var left = unsafe MutableSpan(_unsafeStart: channels[0], count: Int(buffer.frameLength))
+        var right = unsafe MutableSpan(_unsafeStart: channels[1], count: Int(buffer.frameLength))
         for frame in 0..<Int(buffer.frameLength) {
             let value = Float(0.5 * sin(2 * Double.pi * 1_000 * Double(frame) / rate))
-            channels[0][frame] = value
-            channels[1][frame] = -value
+            left[frame] = value
+            right[frame] = -value
         }
         do {
             var settings = format.settings
@@ -562,12 +565,15 @@ enum PerformanceProbe {
         let format = PCMStreamFormat.format
         let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 48_000)!
         buffer.frameLength = buffer.frameCapacity
-        let channels = buffer.floatChannelData!
+        guard buffer.stride == 1, buffer.format.channelCount == 2,
+              let channels = unsafe buffer.floatChannelData else { throw PCMStreamError.unsupportedFormat }
+        var left = unsafe MutableSpan(_unsafeStart: channels[0], count: Int(buffer.frameLength))
+        var right = unsafe MutableSpan(_unsafeStart: channels[1], count: Int(buffer.frameLength))
         for frame in 0..<Int(buffer.frameLength) {
             let frequency: Float = (7500..<8192).contains(frame) ? 1000 : 0
             let level: Float = 0.5 * sin(2 * Float.pi * frequency * Float(frame) / 48_000)
-            channels[0][frame] = level
-            channels[1][frame] = -level
+            left[frame] = level
+            right[frame] = -level
         }
         do {
             var settings = format.settings

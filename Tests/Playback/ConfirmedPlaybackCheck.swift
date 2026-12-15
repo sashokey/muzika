@@ -54,7 +54,7 @@ enum ConfirmedPlaybackTrace {
 
     static func submit(_ id: UUID, start: Int64, buffer: AVAudioPCMBuffer, renderFrame: Int64, outputStart: Int64) {
         let frames = Int(buffer.frameLength)
-        guard frames > 0, let samples = buffer.floatChannelData?[0] else { return }
+        guard frames > 0, case let .float(samples) = unsafe buffer.channelData(0), samples.count >= frames else { return }
         submissions.append(Submission(
             id: id, start: start, end: start + Int64(frames), renderFrame: renderFrame, outputStart: outputStart,
             firstSample: samples[0], lastSample: samples[frames - 1], completedFrame: completedFrame))

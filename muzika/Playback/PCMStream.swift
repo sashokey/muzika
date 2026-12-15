@@ -38,7 +38,7 @@ private extension AVAudioFile {
         } catch let error as NSError where error.domain == NSOSStatusErrorDomain
             && error.code == Int(kAudioFileEndOfFileError)
             && position > 0
-            && length - position <= Int64(fileFormat.streamDescription.pointee.mFramesPerPacket) {
+            && length - position <= (unsafe Int64(fileFormat.streamDescription.pointee.mFramesPerPacket)) {
             return true
         }
     }
@@ -55,29 +55,29 @@ private nonisolated struct PCMConverterInput {
         self.ended = ended
     }
 
-    mutating func next(_ packets: AVAudioPacketCount, status: UnsafeMutablePointer<AVAudioConverterInputStatus>) -> AVAudioBuffer? {
+    mutating func next(_ packets: AVAudioPacketCount, status: inout AVAudioConverterInputStatus) -> AVAudioBuffer? {
         let remaining = max(0, file.length - file.framePosition)
         guard !ended, remaining > 0, error == nil, packets > 0 else {
-            status.pointee = .endOfStream
+            status = .endOfStream
             return nil
         }
         let frames = AVAudioFrameCount(min(remaining, Int64(packets)))
-        if buffer == nil || buffer!.frameCapacity < frames {
+        if (buffer?.frameCapacity ?? 0) < frames {
             buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: frames)
         }
         guard let buffer else {
             error = PCMStreamError.unsupportedFormat
-            status.pointee = .endOfStream
+            status = .endOfStream
             return nil
         }
         do {
             ended = try file.readPCMUntilEnd(into: buffer, frameCount: frames)
             let hasAudio = buffer.frameLength > 0
-            status.pointee = hasAudio ? .haveData : .endOfStream
+            status = hasAudio ? .haveData : .endOfStream
             return hasAudio ? buffer : nil
         } catch {
             self.error = error
-            status.pointee = .endOfStream
+            status = .endOfStream
             return nil
         }
     }
@@ -128,8 +128,8 @@ actor PCMStream {
             if let inputError { throw inputError }
             var input = PCMConverterInput(file: file, ended: inputEnded)
             var conversionError: NSError?
-            let result = converter.convert(to: buffer, error: &conversionError) { packets, status in
-                input.next(packets, status: status)
+            let result = unsafe converter.convert(to: buffer, error: &conversionError) { packets, status in
+                unsafe input.next(packets, status: &status.pointee)
             }
             inputEnded = input.ended
             inputError = input.error

@@ -3,56 +3,82 @@ import AVFAudio
 import Foundation
 import Synchronization
 
-nonisolated final class SpectrumMailbox: @unchecked Sendable {
+nonisolated enum FloatChannels {
+    static func read(_ list: UnsafeMutablePointer<AudioBufferList>, frames: Int,
+                     _ consume: (Span<Float>, Span<Float>?, Int) -> Void) {
+        let buffers = unsafe UnsafeMutableAudioBufferListPointer(list)
+        guard frames > 0, let first = unsafe buffers.first else { return }
+        let stride = unsafe Int(first.mNumberChannels)
+        let size = MemoryLayout<Float>.stride
+        guard stride > 0, unsafe frames <= Int(first.mDataByteSize) / size / stride,
+              let data = unsafe first.mData, Int(bitPattern: data).isMultiple(of: size) else { return }
+        let left = unsafe Span(_unsafeStart: data.assumingMemoryBound(to: Float.self), count: frames * stride)
+        if stride > 1 {
+            consume(left, left.extracting(droppingFirst: 1), stride)
+        } else if buffers.count > 1 {
+            let second = unsafe buffers[1]
+            guard unsafe second.mNumberChannels == 1, unsafe frames <= Int(second.mDataByteSize) / size,
+                  let other = unsafe second.mData, Int(bitPattern: other).isMultiple(of: size) else { return }
+            let right = unsafe Span(_unsafeStart: other.assumingMemoryBound(to: Float.self), count: frames)
+            consume(left, right, 1)
+        } else {
+            consume(left, nil, 1)
+        }
+    }
+}
+
+nonisolated final class SpectrumMailbox: Sendable {
     static let frameCount = 2048
+    private static let freshnessNanoseconds: UInt64 = 250_000_000
 
     let enabled = Atomic(false)
     private let busy = Atomic(false)
     private let epoch = Atomic<UInt64>(0)
-    private let samples = UnsafeMutablePointer<Float>.allocate(capacity: frameCount)
-    private var capturedEpoch: UInt64 = 0
-    private var generation: UInt64 = 0
-    private var writeIndex = 0
-    private var available = 0
-    private var latest = ContinuousClock.now
-
-    init() {
-        samples.initialize(repeating: 0, count: Self.frameCount)
+    private let samples = UniqueArray<Atomic<Float>>(capacity: frameCount) { storage in
+        for _ in 0..<frameCount { storage.append(Atomic(0)) }
     }
-
-    deinit {
-        samples.deinitialize(count: Self.frameCount)
-        samples.deallocate()
-    }
+    private let capturedEpoch = Atomic<UInt64>(0)
+    private let generation = Atomic<UInt64>(0)
+    private let writeIndex = Atomic(0)
+    private let available = Atomic(0)
+    private let latest = Atomic<UInt64>(0)
 
     func capture(_ buffer: AVReadOnlyAudioPCMBuffer) {
-        guard buffer.format.commonFormat == .pcmFormatFloat32 else { return }
-        buffer.withUnsafeAudioBufferList {
-            capture(UnsafeMutablePointer(mutating: $0), frames: buffer.frameLength)
+        guard buffer.format.commonFormat == .pcmFormatFloat32, buffer.format.channelCount > 0,
+              buffer.frameLength > 0, buffer.frameLength <= buffer.frameCapacity else { return }
+        if buffer.stride != 1 {
+            unsafe buffer.withUnsafeAudioBufferList {
+                unsafe capture(UnsafeMutablePointer(mutating: $0), frames: buffer.frameLength)
+            }
+            return
+        }
+        guard case let .float(left) = buffer.channelData(0) else { return }
+        if buffer.format.channelCount > 1, case let .float(right) = buffer.channelData(1) {
+            capture(left, right: right, stride: 1, frames: buffer.frameLength)
+        } else {
+            capture(left, right: nil, stride: 1, frames: buffer.frameLength)
         }
     }
 
     func capture(_ buffer: UnsafeMutablePointer<AudioBufferList>, frames: Int) {
-        let buffers = UnsafeMutableAudioBufferListPointer(buffer)
-        guard let first = buffers.first, let data = first.mData else { return }
-        let left = data.assumingMemoryBound(to: Float.self)
-        let stride = Int(first.mNumberChannels)
-        let right = stride > 1 ? left + 1 : buffers.dropFirst().first?.mData?.assumingMemoryBound(to: Float.self)
-        capture(left, right: right, stride: stride, frames: frames)
+        unsafe FloatChannels.read(buffer, frames: frames) { left, right, stride in
+            capture(left, right: right, stride: stride, frames: frames)
+        }
     }
 
-    func capture(_ left: UnsafePointer<Float>, right: UnsafePointer<Float>?, stride: Int, frames: Int) {
+    func capture(_ left: Span<Float>, right: Span<Float>?, stride: Int, frames: Int) {
         let count = Self.frameCount
         guard enabled.load(ordering: .relaxed), frames > 0, stride > 0,
-              busy.compareExchange(expected: false, desired: true, ordering: .acquiring).exchanged else { return }
+              !left.isEmpty, frames - 1 <= (left.count - 1) / stride else { return }
+        if let right, right.isEmpty || frames - 1 > (right.count - 1) / stride { return }
+        guard busy.compareExchange(expected: false, desired: true, ordering: .acquiring).exchanged else { return }
         defer { busy.store(false, ordering: .releasing) }
-        let now = ContinuousClock.now
-        let currentEpoch = epoch.load(ordering: .relaxed)
-        if capturedEpoch != currentEpoch || now - latest >= .milliseconds(250) {
-            capturedEpoch = currentEpoch
-            available = 0
-            writeIndex = 0
-        }
+        let now = clock_gettime_nsec_np(CLOCK_MONOTONIC)
+        let currentEpoch = epoch.load(ordering: .acquiring)
+        let fresh = capturedEpoch.load(ordering: .relaxed) == currentEpoch &&
+            now &- latest.load(ordering: .relaxed) < Self.freshnessNanoseconds
+        let index = fresh ? writeIndex.load(ordering: .relaxed) : 0
+        let filled = fresh ? available.load(ordering: .relaxed) : 0
         let length = min(frames, count)
         let start = (frames - length) * stride
         var channel = left
@@ -60,51 +86,81 @@ nonisolated final class SpectrumMailbox: @unchecked Sendable {
             var leftPower: Float = 0
             var rightPower: Float = 0
             for offset in 0..<length {
-                let index = start + offset * stride
-                let l = left[index]
-                let r = right[index]
+                let position = start + offset * stride
+                let l = left[position]
+                let r = right[position]
                 leftPower += l * l
                 rightPower += r * r
             }
             if rightPower > leftPower { channel = right }
         }
         for offset in 0..<length {
-            samples[(writeIndex + offset) & (count - 1)] = channel[start + offset * stride]
+            samples[(index + offset) & (count - 1)].store(channel[start + offset * stride], ordering: .relaxed)
         }
-        writeIndex = (writeIndex + length) & (count - 1)
-        available = min(count, available + length)
-        latest = now
-        generation &+= 1
+        writeIndex.store((index + length) & (count - 1), ordering: .relaxed)
+        available.store(min(count, filled + length), ordering: .relaxed)
+        latest.store(now, ordering: .relaxed)
+        capturedEpoch.store(currentEpoch, ordering: .relaxed)
+        generation.store(generation.load(ordering: .relaxed) &+ 1, ordering: .relaxed)
     }
 
     func reset() {
-        _ = epoch.wrappingAdd(1, ordering: .relaxed)
+        _ = epoch.wrappingAdd(1, ordering: .releasing)
     }
 
-    func snapshot(into destination: UnsafeMutableBufferPointer<Float>, since previous: UInt64) -> UInt64? {
+    func snapshot(into destination: inout MutableSpan<Float>, since previous: UInt64) -> UInt64? {
+        guard destination.count >= Self.frameCount else { return nil }
         guard busy.compareExchange(expected: false, desired: true, ordering: .acquiring).exchanged else {
             return previous
         }
         defer { busy.store(false, ordering: .releasing) }
-        guard capturedEpoch == epoch.load(ordering: .relaxed), available == Self.frameCount,
-              ContinuousClock.now - latest < .milliseconds(250),
-              let start = destination.baseAddress else { return nil }
-        if generation != previous {
-            let suffix = Self.frameCount - writeIndex
-            start.update(from: samples + writeIndex, count: suffix)
-            (start + suffix).update(from: samples, count: writeIndex)
+        let currentEpoch = epoch.load(ordering: .acquiring)
+        guard capturedEpoch.load(ordering: .relaxed) == currentEpoch,
+              available.load(ordering: .relaxed) == Self.frameCount,
+              clock_gettime_nsec_np(CLOCK_MONOTONIC) &- latest.load(ordering: .relaxed) < Self.freshnessNanoseconds else { return nil }
+        let current = generation.load(ordering: .relaxed)
+        if current != previous {
+            let start = writeIndex.load(ordering: .relaxed)
+            for index in 0..<Self.frameCount {
+                destination[index] = samples[(start + index) & (Self.frameCount - 1)].load(ordering: .relaxed)
+            }
         }
-        return generation
+        return currentEpoch == epoch.load(ordering: .acquiring) ? current : nil
+    }
+}
+
+@MainActor
+@safe final class SpectrumFFT {
+    private let setup: FFTSetup
+    private let exponent: vDSP_Length
+
+    init?(count: Int) {
+        guard count > 1, count.nonzeroBitCount == 1 else { return nil }
+        exponent = vDSP_Length(count.trailingZeroBitCount)
+        guard let setup = unsafe vDSP_create_fftsetup(exponent, FFTRadix(kFFTRadix2)) else { return nil }
+        unsafe self.setup = setup
+    }
+
+    isolated deinit { unsafe vDSP_destroy_fftsetup(setup) }
+
+    func transform(_ real: inout [Float], imaginary: inout [Float]) {
+        precondition(real.count == 1 << exponent && imaginary.count == real.count)
+        for index in imaginary.indices { imaginary[index] = 0 }
+        real.withUnsafeMutableBufferPointer { real in
+            imaginary.withUnsafeMutableBufferPointer { imaginary in
+                var split = unsafe DSPSplitComplex(realp: real.baseAddress!, imagp: imaginary.baseAddress!)
+                unsafe vDSP_fft_zip(setup, &split, 1, exponent, FFTDirection(FFT_FORWARD))
+            }
+        }
     }
 }
 
 @MainActor
 final class FrequencySpectrum {
     private static let bandCount = 32
-    private static let exponent: vDSP_Length = 11
 
     private let mailbox: SpectrumMailbox
-    private let setup = vDSP_create_fftsetup(exponent, FFTRadix(kFFTRadix2))
+    private let setup = SpectrumFFT(count: SpectrumMailbox.frameCount)
     private let window = (0..<SpectrumMailbox.frameCount).map {
         0.5 - 0.5 * cos(2 * Float.pi * Float($0) / Float(SpectrumMailbox.frameCount - 1))
     }
@@ -121,10 +177,6 @@ final class FrequencySpectrum {
         self.mailbox = mailbox
     }
 
-    isolated deinit {
-        if let setup { vDSP_destroy_fftsetup(setup) }
-    }
-
     func enable(_ enabled: Bool) {
         guard mailbox.enabled.load(ordering: .relaxed) != enabled else { return }
         mailbox.enabled.store(enabled, ordering: .relaxed)
@@ -137,15 +189,14 @@ final class FrequencySpectrum {
     }
 
     private func clearLevels() {
-        levels.withUnsafeMutableBufferPointer { $0.update(repeating: 0) }
+        for index in levels.indices { levels[index] = 0 }
     }
 
     func read() -> [Float] {
         guard mailbox.enabled.load(ordering: .relaxed), let setup else { return levels }
         let previous = generation
-        guard let captured = real.withUnsafeMutableBufferPointer({
-            mailbox.snapshot(into: $0, since: previous)
-        }) else {
+        var output = real.mutableSpan
+        guard let captured = mailbox.snapshot(into: &output, since: previous) else {
             clearLevels()
             return levels
         }
@@ -153,15 +204,8 @@ final class FrequencySpectrum {
         guard previous != generation else { return levels }
         for index in real.indices {
             real[index] *= window[index]
-            imaginary[index] = 0
         }
-        let exponent = Self.exponent
-        real.withUnsafeMutableBufferPointer { real in
-            imaginary.withUnsafeMutableBufferPointer { imaginary in
-                var split = DSPSplitComplex(realp: real.baseAddress!, imagp: imaginary.baseAddress!)
-                vDSP_fft_zip(setup, &split, 1, exponent, FFTDirection(FFT_FORWARD))
-            }
-        }
+        setup.transform(&real, imaginary: &imaginary)
         let normalization = 4 / Float(SpectrumMailbox.frameCount)
         for band in levels.indices {
             let start = max(1, bins[band])

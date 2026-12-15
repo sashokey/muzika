@@ -12,7 +12,6 @@ struct Violation: Error, CustomStringConvertible {
 
 final class SourcePolicy: SyntaxVisitor {
     let path: String
-    private var acceptedMailbox = false
     private var violation: Violation?
 
     init(path: String) {
@@ -30,11 +29,7 @@ final class SourcePolicy: SyntaxVisitor {
         let name = node.attributeName.trimmedDescription
         switch name {
         case "unchecked":
-            if !acceptedMailbox && isApprovedMailbox(node) {
-                acceptedMailbox = true
-            } else {
-                violation = Violation(path, "Unapproved @unchecked conformance")
-            }
+            violation = Violation(path, "Unapproved @unchecked conformance")
         case "preconcurrency":
             violation = Violation(path, "Unapproved @preconcurrency")
         case "diagnose":
@@ -46,17 +41,6 @@ final class SourcePolicy: SyntaxVisitor {
         default: break
         }
         return .visitChildren
-    }
-
-    private func isApprovedMailbox(_ node: AttributeSyntax) -> Bool {
-        guard path == "muzika/Playback/FrequencySpectrum.swift",
-              let type = node.parent?.parent?.as(AttributedTypeSyntax.self),
-              type.baseType.trimmedDescription == "Sendable",
-              let inheritance = type.parent?.as(InheritedTypeSyntax.self),
-              let declaration = inheritance.parent?.parent?.parent?.as(ClassDeclSyntax.self)
-        else { return false }
-        return declaration.name.text == "SpectrumMailbox" &&
-            declaration.parent?.parent?.parent?.is(SourceFileSyntax.self) == true
     }
 
     override func visit(_ node: DeclModifierSyntax) -> SyntaxVisitorContinueKind {

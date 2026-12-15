@@ -17,8 +17,7 @@ final class AudioInfoSpectrum {
     private static let edges = (0...bandCount).map { 65 * pow(16_000 / 65.0, Double($0) / Double(bandCount)) }
 
     let sampleRate: Double
-    private let exponent: vDSP_Length
-    private let setup: FFTSetup?
+    private let setup: SpectrumFFT?
     private let window: [Float]
     private let powerScale: Float
     private var left: [Float]
@@ -34,8 +33,7 @@ final class AudioInfoSpectrum {
         self.sampleRate = sampleRate
         let additional = max(0, Int(ceil(log2(sampleRate / PCMStreamFormat.sampleRate))))
         let count = Self.pcmFrameCount << additional
-        exponent = vDSP_Length(count.trailingZeroBitCount)
-        setup = vDSP_create_fftsetup(exponent, FFTRadix(kFFTRadix2))
+        setup = SpectrumFFT(count: count)
         window = (0..<count).map { 0.5 - 0.5 * cos(2 * Float.pi * Float($0) / Float(count - 1)) }
         powerScale = 2 / (Float(count) * window.reduce(0) { $0 + $1 * $1 })
         left = Array(repeating: 0, count: count)
@@ -44,30 +42,26 @@ final class AudioInfoSpectrum {
         binPower = Array(repeating: 0, count: count / 2)
     }
 
-    isolated deinit {
-        if let setup { vDSP_destroy_fftsetup(setup) }
-    }
-
     func reset() {
         previousFrame = nil
         lastSampleTime = nil
-        currentLevels.withUnsafeMutableBufferPointer { $0.update(repeating: 0) }
+        for index in currentLevels.indices { currentLevels[index] = 0 }
     }
 
     func read(at time: TimeInterval = ProcessInfo.processInfo.systemUptime, _ load: (
-        UnsafeMutableBufferPointer<Float>, UnsafeMutableBufferPointer<Float>
+        inout MutableSpan<Float>, inout MutableSpan<Float>
     ) -> Input) -> [Float] {
         guard let setup else { return [] }
         if let lastSampleTime, time - lastSampleTime > Self.holdTime { reset() }
-        let input = left.withUnsafeMutableBufferPointer { left in
-            right.withUnsafeMutableBufferPointer { load(left, $0) }
-        }
+        var l = left.mutableSpan
+        var r = right.mutableSpan
+        let input = load(&l, &r)
         guard case let .samples(frame, rate) = input else { return lastSampleTime == nil ? [] : currentLevels }
         if rate != previousRate { reset() }
         lastSampleTime = time
         if frame == previousFrame { return currentLevels }
 
-        let elapsed = previousFrame.map { Double(frame - $0) / rate } ?? 0
+        let elapsed = previousFrame.map { (Double(frame) - Double($0)) / rate } ?? 0
         let hasRecentFrame = elapsed > 0 && elapsed < 0.25
         let rise = Float(1 - exp(-(hasRecentFrame ? elapsed : 1.0 / 60) / Self.attackTime))
         let decay = hasRecentFrame ? Float(exp(-elapsed / Self.releaseTime)) : 0
@@ -79,9 +73,9 @@ final class AudioInfoSpectrum {
             left[index] *= window[index]
             right[index] *= window[index]
         }
-        binPower.withUnsafeMutableBufferPointer { $0.update(repeating: 0) }
-        Self.addPower(left: &left, imaginary: &imaginary, power: &binPower, setup: setup, exponent: exponent)
-        Self.addPower(left: &right, imaginary: &imaginary, power: &binPower, setup: setup, exponent: exponent)
+        for index in binPower.indices { binPower[index] = 0 }
+        Self.addPower(left: &left, imaginary: &imaginary, power: &binPower, setup: setup)
+        Self.addPower(left: &right, imaginary: &imaginary, power: &binPower, setup: setup)
 
         let binsPerHertz = Double(window.count) / rate
         for band in currentLevels.indices {
@@ -96,17 +90,11 @@ final class AudioInfoSpectrum {
         return currentLevels
     }
 
-    private static func addPower(left: inout [Float], imaginary: inout [Float], power: inout [Float], setup: FFTSetup,
-                                 exponent: vDSP_Length) {
-        imaginary.withUnsafeMutableBufferPointer { $0.update(repeating: 0) }
-        left.withUnsafeMutableBufferPointer { real in
-            imaginary.withUnsafeMutableBufferPointer { imaginary in
-                var split = DSPSplitComplex(realp: real.baseAddress!, imagp: imaginary.baseAddress!)
-                vDSP_fft_zip(setup, &split, 1, exponent, FFTDirection(FFT_FORWARD))
-                for bin in power.indices {
-                    power[bin] += real[bin] * real[bin] + imaginary[bin] * imaginary[bin]
-                }
-            }
+    private static func addPower(left: inout [Float], imaginary: inout [Float], power: inout [Float],
+                                 setup: SpectrumFFT) {
+        setup.transform(&left, imaginary: &imaginary)
+        for bin in power.indices {
+            power[bin] += left[bin] * left[bin] + imaginary[bin] * imaginary[bin]
         }
     }
 }

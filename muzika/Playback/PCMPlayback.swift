@@ -126,11 +126,13 @@ final class PCMPlayback: PlaybackTransport {
             let frame = renderedFrame
             if frame > lastSpectrumFrame, let chunk = spatialSpectrumFrames.first(where: {
                 $0.start < frame && frame <= $0.start + Int64($0.buffer.frameLength)
-            }), let channels = chunk.buffer.floatChannelData {
+            }), chunk.buffer.format.channelCount == 2, chunk.buffer.stride == 1,
+               case let .float(left) = unsafe chunk.buffer.channelData(0),
+               case let .float(right) = unsafe chunk.buffer.channelData(1) {
                 let count = min(SpectrumMailbox.frameCount, Int(frame - chunk.start))
                 let start = Int(frame - chunk.start) - count
-                if count == SpectrumMailbox.frameCount {
-                    spectrumMailbox.capture(channels[0] + start, right: channels[1] + start, stride: 1, frames: count)
+                if count == SpectrumMailbox.frameCount, start + count <= min(left.count, right.count) {
+                    spectrumMailbox.capture(left.extracting(start...), right: right.extracting(start...), stride: 1, frames: count)
                     lastSpectrumFrame = frame
                 }
             }
@@ -160,13 +162,19 @@ final class PCMPlayback: PlaybackTransport {
             left.update(repeating: 0)
             right.update(repeating: 0)
             for block in audioInfoBlocks where block.trackStart == trackStart && block.start < end && block.end > start {
-                guard let channels = block.buffer.floatChannelData else { continue }
+                guard block.buffer.format.channelCount == 2, block.buffer.stride == 1,
+                      case let .float(first) = unsafe block.buffer.channelData(0),
+                      case let .float(second) = unsafe block.buffer.channelData(1) else { return .missing }
                 let lower = max(start, block.start)
                 let count = Int(min(end, block.end) - lower)
                 let source = Int(lower - block.start)
                 let destination = Int(lower - start)
-                (left.baseAddress! + destination).update(from: channels[0] + source, count: count)
-                (right.baseAddress! + destination).update(from: channels[1] + source, count: count)
+                guard source + count <= min(first.count, second.count),
+                      destination + count <= min(left.count, right.count) else { return .missing }
+                for index in 0..<count {
+                    left[destination + index] = first[source + index]
+                    right[destination + index] = second[source + index]
+                }
             }
             return .samples(frame: frame, sampleRate: PCMStreamFormat.sampleRate)
         }

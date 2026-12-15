@@ -309,7 +309,8 @@ enum PlaybackChecks {
         let file = try AVAudioFile(forWriting: url, settings: format.settings)
         let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 48_000)!
         buffer.frameLength = buffer.frameCapacity
-        let samples = buffer.floatChannelData![0]
+        guard buffer.stride == 1, let channels = unsafe buffer.floatChannelData else { throw PCMStreamError.unsupportedFormat }
+        var samples = unsafe MutableSpan(_unsafeStart: channels[0], count: Int(buffer.frameLength))
         for frame in 0..<Int(buffer.frameLength) {
             samples[frame] = amplitude * sin(Float(frame) * .pi / 24)
         }

@@ -39,7 +39,7 @@ final class SpatialPCMOutput {
     }
 
     func enqueue(_ buffer: AVAudioPCMBuffer, at frame: AVAudioFramePosition) throws -> Bool {
-        let samples = CMReadOnlyDataBlockBuffer(CMMutableDataBlockBuffer(copying: buffer.audioBufferList))
+        let samples = unsafe CMReadOnlyDataBlockBuffer(CMMutableDataBlockBuffer(copying: buffer.audioBufferList))
         let sampleBuffer = CMReadySampleBuffer(
             audioDataBuffer: samples, formatDescription: buffer.format.formatDescription,
             sampleCount: Int(buffer.frameLength), presentationTimeStamp: CMTime(value: frame, timescale: Self.timescale)

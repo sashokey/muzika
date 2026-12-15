@@ -113,7 +113,7 @@ final class QueuePlayback: PlaybackTransport {
         let sampleRate = audioInfoHistory.sampleRate
         guard sampleRate > 0 else { return [] }
         if sampleRate != audioInfoAnalyzer.sampleRate { audioInfoAnalyzer = AudioInfoSpectrum(sampleRate: sampleRate) }
-        return audioInfoAnalyzer.read { audioInfoHistory.read(at: time, sampleRate: sampleRate, left: $0, right: $1) }
+        return audioInfoAnalyzer.read { audioInfoHistory.read(at: time, sampleRate: sampleRate, left: &$0, right: &$1) }
     }
 
     private func load(_ source: PlaybackSource, position: Double) {
@@ -223,38 +223,44 @@ private nonisolated final class QueueSpectrumTap {
 
     static func makeMix(_ mailbox: SpectrumMailbox, audioInfoHistory: QueueAudioInfoHistory) -> AVAudioMix? {
         let state = QueueSpectrumTap(mailbox, audioInfoHistory: audioInfoHistory)
-        var callbacks = MTAudioProcessingTapCallbacks(
+        var callbacks = unsafe MTAudioProcessingTapCallbacks(
             version: kMTAudioProcessingTapCallbacksVersion_0,
             clientInfo: Unmanaged.passUnretained(state).toOpaque(),
             init: { _, client, storage in
-                guard let client else { return }
-                storage.pointee = Unmanaged<QueueSpectrumTap>.fromOpaque(client).retain().toOpaque()
+                guard let client = unsafe client else { return }
+                unsafe storage.pointee = Unmanaged<QueueSpectrumTap>.fromOpaque(client).retain().toOpaque()
             },
             finalize: { tap in
-                Unmanaged<QueueSpectrumTap>.fromOpaque(MTAudioProcessingTapGetStorage(tap)).release()
+                unsafe Unmanaged<QueueSpectrumTap>.fromOpaque(MTAudioProcessingTapGetStorage(tap)).release()
             },
             prepare: { tap, _, format in
-                let state = Unmanaged<QueueSpectrumTap>.fromOpaque(MTAudioProcessingTapGetStorage(tap)).takeUnretainedValue()
-                let asbd = format.pointee
+                let state = unsafe Unmanaged<QueueSpectrumTap>.fromOpaque(MTAudioProcessingTapGetStorage(tap)).takeUnretainedValue()
+                let asbd = unsafe format.pointee
                 let supportedFormat = asbd.mFormatID == kAudioFormatLinearPCM
                     && asbd.mFormatFlags & kAudioFormatFlagIsFloat != 0
                     && asbd.mBitsPerChannel == 32
+                    && asbd.mFormatFlags & kAudioFormatFlagIsBigEndian == 0
+                    && asbd.mChannelsPerFrame > 0
+                    && Int(asbd.mBytesPerFrame) == MemoryLayout<Float>.stride *
+                        (asbd.mFormatFlags & kAudioFormatFlagIsNonInterleaved == 0 ? Int(asbd.mChannelsPerFrame) : 1)
                 state.sampleRate = supportedFormat ? asbd.mSampleRate : 0
             },
             unprepare: nil,
             process: { tap, frames, _, buffers, readFrames, flags in
                 var range = CMTimeRange.invalid
-                let result = MTAudioProcessingTapGetSourceAudio(tap, frames, buffers, flags, &range, readFrames)
-                guard result == noErr else { readFrames.pointee = 0; return }
-                let state = Unmanaged<QueueSpectrumTap>.fromOpaque(MTAudioProcessingTapGetStorage(tap)).takeUnretainedValue()
-                if state.sampleRate == PCMStreamFormat.sampleRate { state.mailbox.capture(buffers, frames: readFrames.pointee) }
-                state.audioInfoHistory.capture(buffers, frames: readFrames.pointee, at: range.start, sampleRate: state.sampleRate,
+                let result = unsafe MTAudioProcessingTapGetSourceAudio(tap, frames, buffers, flags, &range, readFrames)
+                guard result == noErr else { unsafe readFrames.pointee = 0; return }
+                let count = unsafe readFrames.pointee
+                guard count > 0, count <= frames else { return }
+                let state = unsafe Unmanaged<QueueSpectrumTap>.fromOpaque(MTAudioProcessingTapGetStorage(tap)).takeUnretainedValue()
+                if state.sampleRate == PCMStreamFormat.sampleRate { unsafe state.mailbox.capture(buffers, frames: count) }
+                unsafe state.audioInfoHistory.capture(buffers, frames: count, at: range.start, sampleRate: state.sampleRate,
                                                startsStream: flags.pointee & kMTAudioProcessingTapFlag_StartOfStream != 0)
             }
         )
         var tap: MTAudioProcessingTap?
         let result = withExtendedLifetime(state) {
-            MTAudioProcessingTapCreateWithPreferredFormat(
+            unsafe MTAudioProcessingTapCreateWithPreferredFormat(
                 kCFAllocatorDefault, &callbacks, kMTAudioProcessingTapCreationFlag_PostEffects,
                 PCMStreamFormat.format.formatDescription, &tap
             )
@@ -285,16 +291,16 @@ nonisolated final class QueueAudioInfoHistory: Sendable {
                  sampleRate: Double, startsStream: Bool) {
         guard enabled.load(ordering: .relaxed), frames > 0,
               let frame = Self.frame(at: time, sampleRate: sampleRate) else { return }
-        let buffers = UnsafeMutableAudioBufferListPointer(buffer)
-        guard let first = buffers.first, let data = first.mData else { return }
-        let stride = Int(first.mNumberChannels)
-        guard stride > 0 else { return }
-        let left = data.assumingMemoryBound(to: Float.self)
-        let second = stride == 1 && buffers.count > 1 ? buffers[1] : nil
-        let right = stride > 1 ? left + 1 : second?.mData?.assumingMemoryBound(to: Float.self) ?? left
-        let leftFrames = Int(first.mDataByteSize) / (MemoryLayout<Float>.stride * stride)
-        let rightFrames = second.map { Int($0.mDataByteSize) / MemoryLayout<Float>.stride } ?? leftFrames
-        let count = min(frames, leftFrames, rightFrames)
+        unsafe FloatChannels.read(buffer, frames: frames) { left, right, stride in
+            let second: Span<Float>
+            if let right { second = right } else { second = left }
+            store(left, right: second, stride: stride, count: frames,
+                  frame: frame, sampleRate: sampleRate, startsStream: startsStream)
+        }
+    }
+
+    private func store(_ left: Span<Float>, right: Span<Float>, stride: Int, count: Int,
+                       frame: Int64, sampleRate: Double, startsStream: Bool) {
         let previousVersion = version.load(ordering: .relaxed)
         guard count > 0, previousVersion.isMultiple(of: 2), version.compareExchange(expected: previousVersion,
               desired: previousVersion &+ 1, ordering: .sequentiallyConsistent).exchanged else { return }
@@ -302,7 +308,8 @@ nonisolated final class QueueAudioInfoHistory: Sendable {
 
         atomicMemoryFence(ordering: .releasing)
         let previousEnd = endFrame.load(ordering: .relaxed)
-        let contiguous = !startsStream && self.sampleRate == sampleRate && abs(frame - previousEnd) <= 1
+        let adjacent = (previousEnd - 1...previousEnd + 1).contains(frame)
+        let contiguous = !startsStream && self.sampleRate == sampleRate && adjacent
         let blockStart = contiguous ? previousEnd : frame
         let offset = max(0, count - Self.capacity)
         let end = blockStart + Int64(count)
@@ -317,8 +324,9 @@ nonisolated final class QueueAudioInfoHistory: Sendable {
         rate.store(sampleRate, ordering: .releasing)
     }
 
-    func read(at time: CMTime, sampleRate: Double, left: UnsafeMutableBufferPointer<Float>,
-              right: UnsafeMutableBufferPointer<Float>) -> AudioInfoSpectrum.Input {
+    func read(at time: CMTime, sampleRate: Double, left: inout MutableSpan<Float>,
+              right: inout MutableSpan<Float>) -> AudioInfoSpectrum.Input {
+        guard left.count == right.count, left.count > 0, left.count <= Self.capacity else { return .missing }
         let snapshot = version.load(ordering: .sequentiallyConsistent)
         guard snapshot.isMultiple(of: 2), self.sampleRate == sampleRate else { return .retry }
         let start = firstFrame.load(ordering: .relaxed)
@@ -347,6 +355,8 @@ nonisolated final class QueueAudioInfoHistory: Sendable {
 
     private static func frame(at time: CMTime, sampleRate: Double) -> Int64? {
         guard time.isNumeric, sampleRate.isFinite, sampleRate >= 8000, sampleRate <= 768_000 else { return nil }
-        return Int64(exactly: (time.seconds * sampleRate).rounded())
+        guard let frame = Int64(exactly: (time.seconds * sampleRate).rounded()),
+              frame >= Int64.min + Int64(capacity), frame < Int64.max - Int64(UInt32.max) else { return nil }
+        return frame
     }
 }
