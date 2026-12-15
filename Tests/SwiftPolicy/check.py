@@ -114,6 +114,11 @@ class SwiftPolicyTests(unittest.TestCase):
                 (self.root / path).write_text(source)
                 self.verify(path)
 
+    def test_forced_cast(self):
+        path = "Tests/Forced.swift"
+        (self.root / path).write_text("let lines = result as! [String]")
+        self.verify(path)
+
     def test_application_and_test_exceptions(self):
         for directory in ("muzika", "Tests"):
             path = directory + "/Extra.swift"

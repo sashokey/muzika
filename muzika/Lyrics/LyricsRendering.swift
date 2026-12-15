@@ -203,25 +203,22 @@ private final class LyricsBlockLayer {
         permitsBlur = blur
         let rect = CGRect(origin: .zero, size: size)
         let setter = CTFramesetterCreateWithAttributedString(text.attributed)
-        let frame = CTFramesetterCreateFrame(setter, CFRange(), CGPath(rect: rect, transform: nil), nil)
-        let primary = Self.image(frame, size: size, scale: scale, color: NSColor.white.cgColor)
-        sharp = primary
-        let firstLine = (CTFrameGetLines(frame) as? [CTLine])?.first
-        let firstRun = firstLine.flatMap { (CTLineGetGlyphRuns($0) as? [CTRun])?.first }
+        let frame = unsafe CTFramesetterCreateFrame(setter, CFRange(), CGPath(rect: rect, transform: nil), nil)
+        let lines = Self.coreTextObjects(CTFrameGetLines(frame), CTLine.self, CTLineGetTypeID())
+        let firstRun = lines?.first.flatMap {
+            Self.coreTextObjects(CTLineGetGlyphRuns($0), CTRun.self, CTRunGetTypeID())?.first
+        }
         let rightToLeft = firstRun.map { CTRunGetStatus($0).contains(.rightToLeft) } ?? false
         layer.anchorPoint.x = rightToLeft ? 1 : 0
         layer.frame = rect
-        if let primary {
+        let ranges = supportsLineFill ? [0..<text.text.utf16.count] : text.wordRanges
+        if let lines, let ink = Self.wordGeometry(in: frame, lines: lines, height: size.height, ranges: ranges),
+           let primary = Self.image(frame, size: size, scale: scale, color: NSColor.white.cgColor) {
+            sharp = primary
             base = CALayer()
             base.contents = primary
-            if supportsLineFill {
-                let range = 0..<text.text.utf16.count
-                lineInk = Self.wordGeometry(in: frame, height: size.height, ranges: [range]).first
-                wordInk = []
-            } else {
-                lineInk = nil
-                wordInk = Self.wordGeometry(in: frame, height: size.height, ranges: text.wordRanges)
-            }
+            lineInk = supportsLineFill ? ink.first : nil
+            wordInk = supportsLineFill ? [] : ink
             if !wordInk.isEmpty || lineInk != nil {
                 completed.contents = primary
                 current.contents = lineInk != nil
@@ -236,6 +233,7 @@ private final class LyricsBlockLayer {
                 }
             }
         } else {
+            sharp = nil
             let fallback = CATextLayer()
             fallback.string = text.attributed
             fallback.foregroundColor = NSColor.white.cgColor
@@ -411,7 +409,7 @@ private final class LyricsBlockLayer {
         let width = Int(ceil(size.width * scale))
         let height = Int(ceil(size.height * scale))
         guard width > 0, height > 0, height <= 4_096, width <= 8_000_000 / height,
-              let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+              let context = unsafe CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
                                       space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
                                       bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
         context.scaleBy(x: scale, y: scale)
@@ -420,27 +418,42 @@ private final class LyricsBlockLayer {
         return context.makeImage()
     }
 
-    private static func wordGeometry(in frame: CTFrame, height: CGFloat, ranges: [Range<Int>?]) -> [WordInk] {
+    private static func coreTextObjects<Element: AnyObject>(
+        _ objects: CFArray, _ type: Element.Type, _ typeID: CFTypeID
+    ) -> [Element]? {
+        if let typed = objects as? [Element] { return typed }
+        let array = objects as NSArray
+        var elements = [Element]()
+        elements.reserveCapacity(array.count)
+        for index in 0..<array.count {
+            guard let element = array[index] as? Element, CFGetTypeID(element) == typeID else { return nil }
+            elements.append(element)
+        }
+        return elements
+    }
+
+    private static func wordGeometry(in frame: CTFrame, lines: [CTLine], height: CGFloat,
+                                     ranges: [Range<Int>?]) -> [WordInk]? {
         guard !ranges.isEmpty else { return [] }
-        let lines = CTFrameGetLines(frame) as! [CTLine]
+        guard !lines.isEmpty else { return nil }
         var origins = [CGPoint](repeating: .zero, count: lines.count)
-        CTFrameGetLineOrigins(frame, CFRange(), &origins)
+        unsafe CTFrameGetLineOrigins(frame, CFRange(location: 0, length: origins.count), &origins)
         var fragments = Array(repeating: [InkFragment](), count: ranges.count)
         for (line, origin) in zip(lines, origins) {
-            let runs = (CTLineGetGlyphRuns(line) as! [CTRun]).sorted {
-                CTRunGetStringRange($0).location < CTRunGetStringRange($1).location
-            }
-            for run in runs {
+            guard let runs = coreTextObjects(CTLineGetGlyphRuns(line), CTRun.self, CTRunGetTypeID()) else { return nil }
+            for run in runs.sorted(by: { CTRunGetStringRange($0).location < CTRunGetStringRange($1).location }) {
                 let count = CTRunGetGlyphCount(run)
+                guard count > 0 else { continue }
+                let glyphs = CFRange(location: 0, length: count)
                 var indices = [CFIndex](repeating: 0, count: count)
                 var positions = [CGPoint](repeating: .zero, count: count)
                 var advances = [CGSize](repeating: .zero, count: count)
                 var ascent: CGFloat = 0
                 var descent: CGFloat = 0
-                _ = CTRunGetTypographicBounds(run, CFRange(), &ascent, &descent, nil)
-                CTRunGetStringIndices(run, CFRange(), &indices)
-                CTRunGetPositions(run, CFRange(), &positions)
-                CTRunGetAdvances(run, CFRange(), &advances)
+                _ = unsafe CTRunGetTypographicBounds(run, glyphs, &ascent, &descent, nil)
+                unsafe CTRunGetStringIndices(run, glyphs, &indices)
+                unsafe CTRunGetPositions(run, glyphs, &positions)
+                unsafe CTRunGetAdvances(run, glyphs, &advances)
                 var runBounds = [CGRect?](repeating: nil, count: ranges.count)
                 for index in indices.indices {
                     let x = origin.x + positions[index].x

@@ -110,7 +110,7 @@ private struct InstrumentalTransitionCheck {
         apply(1, reduceMotion: true, lyrics: leadIn)
         try expect(rowOpacities() == [1, 0.5], "Only the first row should brighten at its cue")
 
-        for (word, growsLeft) in [("Melody", false), ("מנגינה", true), ("e\u{301}🎶", false)] {
+        for (word, growsLeft) in [("Melody", false), ("מנגינה", true), ("א", true), ("e\u{301}🎶", false)] {
             let lyrics = LyricsDocument(lines: [
                 LyricsLine(id: 0, text: word, start: 0, end: 1,
                            words: [LyricsWord(id: 0, start: 0, end: 1, range: 0..<word.count)]),
@@ -130,6 +130,9 @@ private struct InstrumentalTransitionCheck {
             let start = try accentBounds()
             apply(0.8, lyrics: lyrics)
             let later = try accentBounds()
+            let block = try require(tiles.sublayers?.first?.sublayers?.first, "Missing word raster")
+            let base = try require(block.sublayers?.first, "Missing base text")
+            try checkInkOverlap(base, mask: try require(accentMask().path, "Missing accent path"))
             try expect(start.width > 0 && later.width > start.width, "Accent must grow within the same word")
             try expect(growsLeft ? later.maxX == start.maxX : later.minX == start.minX,
                        "Accent starts from the wrong edge")
@@ -296,6 +299,24 @@ private struct InstrumentalTransitionCheck {
         try expect(first.words.map(\.start) == [1, 2] && first.end == 3 && first.words.last?.range == 4..<5,
                    "Word stamps shifted a Unicode word")
         try expect(first.translation == "Hello" && first.pronunciation == "Hi", "Missing saved text")
+    }
+
+    private func checkInkOverlap(_ layer: CALayer, mask: CGPath) throws {
+        let scale = layer.contentsScale
+        let width = Int(ceil(layer.bounds.width * scale))
+        let height = Int(ceil(layer.bounds.height * scale))
+        guard width > 0, height > 0, width <= Int.max / 4 / height,
+              let context = unsafe CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                             bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+              let data = unsafe context.data else { throw Failure(description: "No text bitmap") }
+        context.scaleBy(x: scale, y: scale)
+        context.addPath(mask)
+        context.clip()
+        layer.render(in: context)
+        defer { withExtendedLifetime(context) {} }
+        let bytes = unsafe Span(_unsafeStart: data.assumingMemoryBound(to: UInt8.self), count: width * height * 4)
+        try expect(stride(from: 3, to: bytes.count, by: 4).contains { bytes[$0] > 16 }, "Highlight misses the rendered word")
     }
 
     private func checkSpacePolicy() throws {
