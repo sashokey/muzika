@@ -16,7 +16,7 @@ RUNNERS = ("Architecture", "Lyrics", "Performance", "Playback")
 
 
 class SwiftPolicyTests(unittest.TestCase):
-    def setUp(self):
+    def setUp(self) -> None:
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
@@ -24,7 +24,7 @@ class SwiftPolicyTests(unittest.TestCase):
             shutil.copytree(ROOT / directory, self.root / directory)
         shutil.copy(ROOT / "Version.xcconfig", self.root)
 
-    def verify(self, rejected=None, **settings):
+    def verify(self, rejected: str | None = None, **settings: str) -> None:
         result = subprocess.run([CHECK, self.root], capture_output=True, text=True,
                                 env={**os.environ, **settings})
         if rejected is None:
@@ -33,12 +33,12 @@ class SwiftPolicyTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0, rejected)
             self.assertIn(rejected, result.stderr)
 
-    def replace(self, path, old, new):
+    def replace(self, path: str, old: str, new: str) -> None:
         original = (ROOT / path).read_text()
         self.assertIn(old, original)
         (self.root / path).write_text(original.replace(old, new, 1))
 
-    def test_runners_reject_before_compiling(self):
+    def test_runners_reject_before_compiling(self) -> None:
         path = "Tests/Unapproved.swift"
         (self.root / path).write_text("nonisolated(unsafe) var counter = 0")
         for suite, arguments in (("Lyrics", ["--build-only"]), ("Architecture", ["--typecheck"]),
@@ -49,22 +49,22 @@ class SwiftPolicyTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0, suite)
             self.assertIn(path, result.stderr, suite)
 
-    def test_baseline_and_harmless_text(self):
+    def test_baseline_and_harmless_text(self) -> None:
         self.verify()
         (self.root / "Tests/Text.swift").write_text(
             'let example = #"@unchecked Sendable nonisolated(unsafe) @preconcurrency"#\n'
             '/* outer /* @preconcurrency */ @unchecked Sendable */\n')
         self.verify()
 
-    def test_unittest_treats_warnings_as_errors(self):
+    def test_unittest_treats_warnings_as_errors(self) -> None:
         with self.assertRaises(RuntimeWarning):
             warnings.warn("policy probe", RuntimeWarning)
 
-    def test_python_warning_stops_each_runner(self):
+    def test_python_warning_stops_each_runner(self) -> None:
         probe = ('import warnings\nwarnings.warn("runner probe", RuntimeWarning)\n'
                  'raise SystemExit("continued after warning")\n')
         (self.root / "Tests/SwiftPolicy/check.py").write_text(probe)
-        self.replace("Tests/Playback/run.sh", "import wave\n", "import wave\n" + probe)
+        (self.root / "Tests/Playback/stereo.py").write_text(probe)
         for path, option in (("Scripts/check-swift.sh", "--test"), ("Tests/Playback/run.sh", "--fixtures")):
             with self.subTest(path=path):
                 result = subprocess.run(["bash", self.root / path, option], capture_output=True, text=True,
@@ -74,38 +74,105 @@ class SwiftPolicyTests(unittest.TestCase):
                 self.assertIn("Traceback", result.stderr)
                 self.assertNotIn("continued after warning", result.stderr)
 
-    def test_python_invocations_require_strict_warnings(self):
-        for path in ("Scripts/check-swift.sh", "Tests/Playback/run.sh"):
+    def test_untyped_sources(self) -> None:
+        (self.root / "Scripts/Probe.py").write_text(
+            "from typing import Any\nimport json\nfrom missing_package import Record\n"
+            "def untyped(value): return value\n"
+            "def explicit(value: Any) -> int: return 1\n"
+            "def imported(value: Record) -> int: return 2\n"
+            "inferred = json.loads('1')\n")
+        result = subprocess.run(["bash", self.root / "Scripts/check-swift.sh"], capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        for diagnostic in ("no-untyped-def", "explicit-any", "no-any-unimported", "has type"):
+            self.assertIn(diagnostic, result.stderr + result.stdout)
+
+    def run_python_probe(self, source: str) -> subprocess.CompletedProcess[str]:
+        (self.root / "Scripts/Probe.py").write_text(source)
+        return subprocess.run(["bash", self.root / "Scripts/check-swift.sh"], capture_output=True, text=True)
+
+    def test_no_type_check_is_rejected(self) -> None:
+        result = self.run_python_probe("from typing import no_type_check\n@no_type_check\ndef read() -> int: return 'bad'\n")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Probe.py", result.stderr + result.stdout)
+
+    def test_cast_cannot_mask_unchecked_data(self) -> None:
+        result = self.run_python_probe("import json, typing\nvalue = typing.cast(int, json.loads('false'))\n")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Probe.py", result.stderr + result.stdout)
+
+    def test_annotation_cannot_mask_unchecked_data(self) -> None:
+        result = self.run_python_probe("import json\nvalue: int = json.loads('false')\n")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Probe.py", result.stderr + result.stdout)
+
+    def test_unchecked_defaults(self) -> None:
+        for prefix in ("", "*, "):
+            with self.subTest(prefix=prefix):
+                result = self.run_python_probe(
+                    f"import json\ndef read({prefix}n: int = json.loads('null')) -> int: return n + 1\n")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Probe.py", result.stderr + result.stdout)
+
+    def test_checked_default(self) -> None:
+        result = self.run_python_probe("import json\ndef read(n: object = json.loads('1')) -> int:\n"
+                                       "    if not isinstance(n, int): raise ValueError('bad input')\n    return n + 1\n")
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+
+    def test_checked_object_boundary(self) -> None:
+        result = self.run_python_probe("import json\nvalue: object = json.loads('1')\n"
+                                       "if not isinstance(value, int): raise ValueError('bad input')\n"
+                                       "checked: int = value\n")
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+
+        self.assertEqual(result.stdout, "", "Checks must leave stdout available for build paths")
+
+    def test_weakened_tools(self) -> None:
+        path = "Scripts/check-tools.sh"
+        self.assertTrue((ROOT / path).is_file(), "Missing tool checks")
+        for flag in ("--xml-report", "--strict", "--disallow-any-expr", "--disallow-any-explicit",
+                     "--disallow-any-unimported", "--disallow-any-decorated"):
+            with self.subTest(flag=flag):
+                self.replace(path, flag + " ", "")
+                self.verify(path)
+
+    def test_unsafe_shell(self) -> None:
+        (self.root / "Tests/bad.sh").write_text("#!/bin/bash\necho $1\n")
+        result = subprocess.run(["bash", self.root / "Scripts/check-swift.sh"], capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("SC2086", result.stderr + result.stdout)
+
+    def test_python_invocations_require_strict_warnings(self) -> None:
+        for path in ("Scripts/check-swift.sh", "Tests/Playback/run.sh", "Scripts/check-tools.sh"):
             for invocation in ("python3", "python3 -Wdefault", "python3 -Werror -Wignore"):
                 with self.subTest(path=path, invocation=invocation):
-                    self.replace(path, "python3 -Werror", invocation)
+                    self.replace(path, "python3.15 -Werror", invocation)
                     self.verify(path)
             shutil.copy(ROOT / path, self.root / path)
 
-    def test_no_mailbox_exemption(self):
+    def test_no_mailbox_exemption(self) -> None:
         (self.root / SPECTRUM).write_text("nonisolated final class SpectrumMailbox: @unchecked Sendable {}")
         self.verify(SPECTRUM)
 
-    def test_same_count_different_declaration(self):
+    def test_same_count_different_declaration(self) -> None:
         (self.root / SPECTRUM).write_text("final class DifferentMailbox: @unchecked Sendable {}")
         self.verify(SPECTRUM)
 
-    def test_same_count_different_file(self):
+    def test_same_count_different_file(self) -> None:
         (self.root / "Tests/Moved.swift").write_text("final class SpectrumMailbox: @unchecked Sendable {}")
         self.verify("Tests/Moved.swift")
 
-    def test_duplicate_and_nested_declarations(self):
+    def test_duplicate_and_nested_declarations(self) -> None:
         for declaration in ("final class SpectrumMailbox: @unchecked Sendable {}",
                             "enum Other { final class SpectrumMailbox: @unchecked Sendable {} }"):
             with self.subTest(declaration=declaration):
                 (self.root / SPECTRUM).write_text((ROOT / SPECTRUM).read_text() + declaration)
                 self.verify(SPECTRUM)
 
-    def test_nested_class_cannot_replace_top_level_exception(self):
+    def test_nested_class_cannot_replace_top_level_exception(self) -> None:
         (self.root / SPECTRUM).write_text("enum Other { final class SpectrumMailbox: @unchecked Sendable {} }")
         self.verify(SPECTRUM)
 
-    def test_forced_operations(self):
+    def test_forced_operations(self) -> None:
         path = "Tests/Forced.swift"
         (self.root / path).write_text("let negated = try !predicate()")
         self.verify()
@@ -114,12 +181,12 @@ class SwiftPolicyTests(unittest.TestCase):
                 (self.root / path).write_text(source)
                 self.verify(path)
 
-    def test_forced_cast(self):
+    def test_forced_cast(self) -> None:
         path = "Tests/Forced.swift"
         (self.root / path).write_text("let lines = result as! [String]")
         self.verify(path)
 
-    def test_application_and_test_exceptions(self):
+    def test_application_and_test_exceptions(self) -> None:
         for directory in ("muzika", "Tests"):
             path = directory + "/Extra.swift"
             for source in ("@preconcurrency import AVFAudio",
@@ -134,11 +201,51 @@ class SwiftPolicyTests(unittest.TestCase):
                     self.verify(path)
             (self.root / path).unlink()
 
+    def test_tool_directories_cannot_opt_out(self) -> None:
+        directory = self.root / "Tools"
+        directory.mkdir()
+        (directory / "Probe.py").write_text("#" + " mypy: disallow-untyped-defs=False\ndef fn(arg): return 1\n")
+        self.verify("Tools/Probe.py")
+
     def test_driver_overrides(self) -> None:
         for key, value in (("ADDITIONAL_SWIFT_DRIVER_FLAGS", "-Wwarning StrictMemorySafety"),
                            ("OTHER_SWIFT_FLAGS", "@hidden.rsp")):
             with self.subTest(key=key):
                 self.verify(key, **{key: value})
+
+    def test_disabled_script_analysis(self) -> None:
+        path = "Scripts/check-swift.sh"
+        command = 'bash "${root}/Scripts/check-tools.sh" "${scratch}"'
+        self.replace(path, command, "# " + command)
+        self.verify(path)
+
+    def test_memory_settings(self) -> None:
+        for key, value in (("SWIFT_STRICT_MEMORY_SAFETY", "NO"), ("SWIFT_STRICT_CONCURRENCY", "minimal"),
+                           ("OTHER_SWIFT_FLAGS", "-strict-memory-safety:migrate")):
+            with self.subTest(key=key):
+                self.verify(key, **{key: value})
+        for setting in ("SWIFT_STRICT_MEMORY_SAFETY = YES;", "SWIFT_STRICT_CONCURRENCY = complete;"):
+            with self.subTest(setting=setting):
+                self.replace(PROJECT, setting, "")
+                self.verify(PROJECT)
+
+    def test_type_erasure(self) -> None:
+        path = "Tests/Boundary.swift"
+        (self.root / path).write_text('let message = "Any"\nlet error: (any Error)? = nil')
+        self.verify()
+        for source in ("var data: Any?", "typealias Hidden = [String: Any]", "let data = 1 as Any",
+                       "@safe struct Hidden { let pointer: UnsafeRawPointer }"):
+            with self.subTest(source=source):
+                (self.root / path).write_text(source)
+                self.verify(path)
+
+    def test_unsafe_code_stops_compilation(self) -> None:
+        path = self.root / "Scripts/UnsafeProbe.swift"
+        path.write_text("func read(_ pointer: UnsafePointer<Int>) -> Int { pointer.pointee }")
+        result = subprocess.run(["bash", self.root / "Scripts/check-swift.sh"], capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("UnsafeProbe.swift", result.stderr)
+        self.assertIn("StrictMemorySafety", result.stderr)
 
     def test_inferred_closure_parameter(self) -> None:
         source = ("import Foundation\nfunc probe() {\n"
@@ -149,35 +256,7 @@ class SwiftPolicyTests(unittest.TestCase):
         self.assertIn("Any", result.stderr)
         self.assertIn("Probe.swift", result.stderr)
 
-    def test_memory_settings(self):
-        for key, value in (("SWIFT_STRICT_MEMORY_SAFETY", "NO"), ("SWIFT_STRICT_CONCURRENCY", "minimal"),
-                           ("OTHER_SWIFT_FLAGS", "-strict-memory-safety:migrate")):
-            with self.subTest(key=key):
-                self.verify(key, **{key: value})
-        for setting in ("SWIFT_STRICT_MEMORY_SAFETY = YES;", "SWIFT_STRICT_CONCURRENCY = complete;"):
-            with self.subTest(setting=setting):
-                self.replace(PROJECT, setting, "")
-                self.verify(PROJECT)
-
-    def test_type_erasure(self):
-        path = "Tests/Boundary.swift"
-        (self.root / path).write_text('let message = "Any"\nlet error: (any Error)? = nil')
-        self.verify()
-        for source in ("var data: Any?", "typealias Hidden = [String: Any]", "let data = 1 as Any",
-                       "@safe struct Hidden { let pointer: UnsafeRawPointer }"):
-            with self.subTest(source=source):
-                (self.root / path).write_text(source)
-                self.verify(path)
-
-    def test_unsafe_code_stops_compilation(self):
-        path = self.root / "Scripts/UnsafeProbe.swift"
-        path.write_text("func read(_ pointer: UnsafePointer<Int>) -> Int { pointer.pointee }")
-        result = subprocess.run(["bash", self.root / "Scripts/check-swift.sh"], capture_output=True, text=True)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("UnsafeProbe.swift", result.stderr)
-        self.assertIn("StrictMemorySafety", result.stderr)
-
-    def test_inferred_type_erasure(self):
+    def test_inferred_type_erasure(self) -> None:
         source = "import Foundation\nfunc probe() { let item = UserDefaults.standard.object(forKey: \"value\"); print(item as? Int ?? 0) }"
         (self.root / "muzika/Probe.swift").write_text(source)
         result = subprocess.run(["bash", self.root / "Scripts/check-swift.sh"], capture_output=True, text=True)
@@ -185,7 +264,7 @@ class SwiftPolicyTests(unittest.TestCase):
         self.assertIn("Any", result.stderr)
         self.assertIn("Probe.swift", result.stderr)
 
-    def test_direct_memory_flags(self):
+    def test_direct_memory_flags(self) -> None:
         for suite in RUNNERS:
             path = f"Tests/{suite}/run.sh"
             for flag in ("-strict-memory-safety", "-strict-concurrency=complete"):
@@ -194,7 +273,7 @@ class SwiftPolicyTests(unittest.TestCase):
                     self.verify(path)
             shutil.copy(ROOT / path, self.root / path)
 
-    def test_project_settings(self):
+    def test_project_settings(self) -> None:
         for before, after in (("SWIFT_VERSION = 6.0;", "SWIFT_VERSION = 5.0;"),
                               ("SWIFT_VERSION = 6.0;", ""),
                               ("SWIFT_TREAT_WARNINGS_AS_ERRORS = YES;", ""),
@@ -205,18 +284,18 @@ class SwiftPolicyTests(unittest.TestCase):
                 self.replace(PROJECT, before, after)
                 self.verify(PROJECT)
 
-    def test_effective_build_settings(self):
+    def test_effective_build_settings(self) -> None:
         for key, value in (("SWIFT_VERSION", "5.0"), ("SWIFT_TREAT_WARNINGS_AS_ERRORS", "NO"),
                            ("SWIFT_SUPPRESS_WARNINGS", "YES"), ("OTHER_SWIFT_FLAGS", "-no-warnings-as-errors"),
                            ("SWIFT_WARNINGS_AS_WARNINGS_GROUPS", "DeprecatedDeclaration")):
             with self.subTest(key=key):
                 self.verify(key, **{key: value})
 
-    def test_configuration_override(self):
+    def test_configuration_override(self) -> None:
         (self.root / "Version.xcconfig").write_text("SWIFT_SUPPRESS_WARNINGS[sdk=macosx*] = YES\n")
         self.verify("Version.xcconfig")
 
-    def test_compiler_invocations(self):
+    def test_compiler_invocations(self) -> None:
         for suite in RUNNERS:
             path = f"Tests/{suite}/run.sh"
             for flag in ("-swift-version 5 -warnings-as-errors", "-swift-version 6", "-warnings-as-errors",
@@ -229,7 +308,7 @@ class SwiftPolicyTests(unittest.TestCase):
                     self.verify(path)
             shutil.copy(ROOT / path, self.root / path)
 
-    def test_extra_invocation_does_not_inherit_other_commands_flags(self):
+    def test_extra_invocation_does_not_inherit_other_commands_flags(self) -> None:
         path = "Tests/Architecture/run.sh"
         for compiler in ("xcrun swiftc", "/usr/bin/swiftc", '"$toolchain/bin/swiftc"', "true;swiftc"):
             with self.subTest(compiler=compiler):
@@ -237,12 +316,12 @@ class SwiftPolicyTests(unittest.TestCase):
                 (self.root / path).write_text(source + f"\n{compiler} -typecheck Other.swift\n")
                 self.verify(path)
 
-    def test_only_real_diagnostic_demotions_are_rejected(self):
+    def test_only_real_diagnostic_demotions_are_rejected(self) -> None:
         (self.root / "Tests/Strict.swift").write_text(
             '@diagnose(DeprecatedDeclaration, as: error, reason: "warning") func f() {}')
         self.verify()
 
-    def test_unreadable_source_tree_is_an_error(self):
+    def test_unreadable_source_tree_is_an_error(self) -> None:
         (self.root / "Tests").rename(self.root / "MissingTests")
         self.verify("Tests")
 

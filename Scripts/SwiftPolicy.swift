@@ -164,14 +164,44 @@ enum BuildPolicy {
         }
     }
 
+    static func checkTools(_ commands: String, path: String) throws {
+        let options = ["--xml-report", "--strict", "--disallow-any-expr", "--disallow-any-explicit", "--disallow-any-decorated",
+                       "--disallow-any-unimported", "--disallow-any-generics", "--disallow-subclassing-any",
+                       "--warn-unreachable", "--strict-equality-for-none", "--strict-bytes", "--no-incremental"]
+        let calls = commands.split(whereSeparator: \.isNewline).filter { $0.contains("-m mypy --config-file") }
+        guard calls.count == 1, let invocation = calls.first else { throw Violation(path, "Missing mypy check") }
+        let arguments = invocation.split(whereSeparator: \.isWhitespace).map(String.init)
+        for option in options where !arguments.contains(option) {
+            throw Violation(path, "Missing mypy option \(option)")
+        }
+        let allowed = Set(options + ["--config-file", "--enable-error-code"])
+        guard !arguments.contains(where: { $0.hasPrefix("--") && !allowed.contains($0) }),
+              arguments.last == #""${modules[@]}""#,
+              commands.contains(#""${tools}/bin/shellcheck" --norc --enable=all --severity=style "${scripts[@]}""#),
+              commands.contains("-I Scripts/check_types.py "),
+              commands.contains("bash -n "), commands.contains("--require-hashes") else {
+            throw Violation(path, "Invalid tool checks")
+        }
+    }
+
     static func checkScript(_ source: String, path: String) throws {
         let commands = source.replacingOccurrences(of: "\\\n", with: " ")
+        let executable = commands.split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.hasPrefix("#") }
+        if path == "Scripts/check-tools.sh" { try checkTools(executable.joined(separator: "\n"), path: path) }
+        if path == "Scripts/check-swift.sh", !executable.contains(#"bash "${root}/Scripts/check-tools.sh" "${scratch}""#) {
+            throw Violation(path, "Missing script analysis")
+        }
+        if commands.contains(/#\s*shellcheck\s+/) {
+            throw Violation(path, "ShellCheck directives are not permitted")
+        }
         for line in commands.split(whereSeparator: \.isNewline) {
             guard line.first(where: { !$0.isWhitespace }) != "#" else { continue }
             let python = /\bpython(?:3(?:\.\d+)?)?\b/
             if line.contains(python) {
-                let arguments = line.replacing(/\bpython3\b["']?\s+-Werror(?=\s|$)/, with: "")
-                if arguments.contains(python) || arguments.contains("-W") {
+                let arguments = line.replacing(/\bpython3\.15\b["']?\s+-Werror\s+-I(?=\s|$)/, with: "")
+                if arguments.contains(python) || arguments.contains("-W") || line.contains("<<") {
                     throw Violation(path, "Run Python with -Werror and no warning overrides")
                 }
             }
@@ -200,6 +230,11 @@ func checkFiles(in directory: URL, root: URL) throws {
         let path = String(file.path.dropFirst(root.path.count + 1))
         switch file.pathExtension {
         case "swift": try SourcePolicy(path: path).check(String(contentsOf: file, encoding: .utf8))
+        case "py", "pyi":
+            let source = try String(contentsOf: file, encoding: .utf8)
+            if source.contains(/#\s*(?:type:\s*ignore|mypy:)/) {
+                throw Violation(path, "Inline type-checking overrides are not permitted")
+            }
         case "sh": try BuildPolicy.checkScript(String(contentsOf: file, encoding: .utf8), path: path)
         case "xcconfig": try BuildPolicy.checkConfiguration(String(contentsOf: file, encoding: .utf8), path: path)
         default: break
@@ -215,6 +250,9 @@ func check(_ root: URL) throws {
         guard FileManager.default.fileExists(atPath: root.appending(path: folder).path) else {
             throw Violation(folder, "Missing source directory")
         }
+    }
+    guard FileManager.default.fileExists(atPath: root.appending(path: "Scripts/check-tools.sh").path) else {
+        throw Violation("Scripts/check-tools.sh", "Missing tool checks")
     }
     try checkFiles(in: root, root: root)
 }

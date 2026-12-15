@@ -8,22 +8,23 @@ if [[ "$#" -gt 2 ]]; then
     printf 'Usage: bash Tests/Performance/run.sh ABSOLUTE_REPORT.json [suite|home]\n' >&2
     exit 2
 fi
-case "$mode" in
+case "${mode}" in
     suite|home) ;;
-    *) printf '%s\n' "Unknown test mode: $mode" >&2; exit 2 ;;
+    *) printf '%s\n' "Unknown test mode: ${mode}" >&2; exit 2 ;;
 esac
-case "$report" in /*) ;; *) printf '%s\n' "The report path must be absolute." >&2; exit 2 ;; esac
-bash "$root/Scripts/check-swift.sh" Performance
+case "${report}" in /*) ;; *) printf '%s\n' "The report path must be absolute." >&2; exit 2 ;; esac
+bash "${root}/Scripts/check-swift.sh" Performance
 scratch="$(mktemp -d "${TMPDIR:-/tmp}/muzika-performance.XXXXXXXX")"
 
 files=()
-while IFS= read -r -d "" file; do files+=("$file"); done < <(find "$root/muzika" -type f -name '*.swift' ! -name MuzikaApp.swift -print0)
+find "${root}/muzika" -type f -name '*.swift' ! -name MuzikaApp.swift -print0 > "${scratch}/inputs"
+while IFS= read -r -d "" file; do files+=("${file}"); done < "${scratch}/inputs"
 xcrun swiftc -swift-version 6 -warnings-as-errors -strict-concurrency=complete -strict-memory-safety -O -parse-as-library -target arm64-apple-macosx27.0 \
-    -Xfrontend -disable-sandbox -module-cache-path "${MUZIKA_PERFORMANCE_MODULE_CACHE:-$scratch/module-cache}" \
-    "$root/Tests/Performance/PerformanceProbe.swift" "$root/Tests/Performance/HomeScrollCheck.swift" \
-    "${files[@]}" -o "$scratch/MuzikaPerformance"
+    -Xfrontend -disable-sandbox -module-cache-path "${MUZIKA_PERFORMANCE_MODULE_CACHE:-${scratch}/module-cache}" \
+    "${root}/Tests/Performance/PerformanceProbe.swift" "${root}/Tests/Performance/HomeScrollCheck.swift" \
+    "${files[@]}" -o "${scratch}/MuzikaPerformance"
 if [[ "${MUZIKA_PERFORMANCE_BUILD_ONLY:-0}" == 1 ]]; then
-    printf '%s\n' "$scratch"
+    printf '%s\n' "${scratch}"
     exit 0
 fi
-"$scratch/MuzikaPerformance" "$scratch" "$report" "$mode"
+"${scratch}/MuzikaPerformance" "${scratch}" "${report}" "${mode}"
