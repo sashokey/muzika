@@ -31,6 +31,7 @@ private struct InstrumentalTransitionCheck {
     }
 
     private func run() async throws {
+        try checkTaggedLyrics()
         try checkSpacePolicy()
         try checkSequentialTiming()
         try checkMixedParallelTiming()
@@ -109,7 +110,7 @@ private struct InstrumentalTransitionCheck {
         apply(1, reduceMotion: true, lyrics: leadIn)
         try expect(rowOpacities() == [1, 0.5], "Only the first row should brighten at its cue")
 
-        for (word, growsLeft) in [("Melody", false), ("מנגינה", true)] {
+        for (word, growsLeft) in [("Melody", false), ("מנגינה", true), ("e\u{301}🎶", false)] {
             let lyrics = LyricsDocument(lines: [
                 LyricsLine(id: 0, text: word, start: 0, end: 1,
                            words: [LyricsWord(id: 0, start: 0, end: 1, range: 0..<word.count)]),
@@ -279,6 +280,24 @@ private struct InstrumentalTransitionCheck {
         try await check(true, "Reactivating timed lyrics did not restart playback updates")
     }
 
+    private func checkTaggedLyrics() throws {
+        let source = """
+        [Ti:Track]
+        [OFFSET:+250]
+        [00:01,25]<00:01.25>V2: One <00:02:250>🎶<00:03.250>
+        [x-translation:1250:SGVsbG8=]
+        [x-romaji:1250:SGk=]
+        [00:04][00:06]Again
+        """
+        let lines = try require(LyricsParser.parse(source)?.lines, "Failed enhanced LRC")
+        try expect(lines.map(\.text) == ["One 🎶", "Again", "Again"], "Metadata or voice entered lyrics")
+        try expect(lines.map(\.start) == [1, 3.75, 5.75], "Offset or repeat changed cue times")
+        let first = try require(lines.first, "Lost first line")
+        try expect(first.words.map(\.start) == [1, 2] && first.end == 3 && first.words.last?.range == 4..<5,
+                   "Word stamps shifted a Unicode word")
+        try expect(first.translation == "Hello" && first.pronunciation == "Hi", "Missing saved text")
+    }
+
     private func checkSpacePolicy() throws {
         let xml = """
         <tt xmlns="http://www.w3.org/ns/ttml" xml:space="preserve"><body><div>
@@ -300,7 +319,7 @@ private struct InstrumentalTransitionCheck {
         """
         let result = try require(LyricsParser.parse(timed), "Missing spaced timing fixture")
         let nested = #"<tt xml:space="preserve"><body><div><p>A&#10;<span xml:space="default">  🎶  </span>&#10;B</p></div></body></tt>"#
-        let actual = LyricsParser.parse(nested)?.lines.first?.text
+        let actual = try LyricsParser.parse(nested)?.lines.first?.text
         try expect(result.lines.first?.end == 2 && result.activeLine(at: 3) == nil &&
                    result.gap(at: 3)?.start == 2 && actual == "A\n🎶\nB",
                    "Incorrect timing or mixed whitespace: end=\(String(describing: result.lines.first?.end)), text=\(String(reflecting: actual))")
@@ -431,7 +450,8 @@ private struct InstrumentalTransitionCheck {
         let timed = try? await LyricsLoader.load(audioURL: track)
         try expect(timed?.activeLine(at: 1.5)?.text == "Été", "UTF-16 TTML lost its text or timing")
         let unsafe = #"<?xml version="1.0" encoding="UTF-16"?><!DOCTYPE tt><tt><body><p>Text</p></body></tt>"#
-        try expect(LyricsParser.parse(unsafe) == nil, "An XML declaration bypassed the TTML doctype restriction")
+        let rejected = try LyricsParser.parse(unsafe)
+        try expect(rejected == nil, "An XML declaration bypassed the TTML doctype restriction")
         try Data("<tt><body><p>Unclosed".utf8).write(to: sidecar)
         try await expectReadFailure(track, "Malformed TTML must report a read failure")
         let saved = directory.appending(path: "Track.MLRC")

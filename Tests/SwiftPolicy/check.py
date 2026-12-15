@@ -105,6 +105,15 @@ class SwiftPolicyTests(unittest.TestCase):
         (self.root / SPECTRUM).write_text("enum Other { final class SpectrumMailbox: @unchecked Sendable {} }")
         self.verify(SPECTRUM)
 
+    def test_forced_operations(self):
+        path = "Tests/Forced.swift"
+        (self.root / path).write_text("let negated = try !predicate()")
+        self.verify()
+        for source in ("let value = try! load()", "let value = try! /* gap */ load()"):
+            with self.subTest(source=source):
+                (self.root / path).write_text(source)
+                self.verify(path)
+
     def test_application_and_test_exceptions(self):
         for directory in ("muzika", "Tests"):
             path = directory + "/Extra.swift"

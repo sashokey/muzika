@@ -45,7 +45,7 @@ nonisolated enum LyricsLoader {
                 guard let text = try await read() else { return nil }
                 try Task.checkCancellation()
                 guard text.utf8.count <= maximumSize, !text.utf8.contains(0),
-                      let document = LyricsParser.parse(text) else { throw CocoaError(.fileReadCorruptFile) }
+                      let document = try LyricsParser.parse(text) else { throw CocoaError(.fileReadCorruptFile) }
                 return document
             } catch is CancellationError {
                 throw CancellationError()

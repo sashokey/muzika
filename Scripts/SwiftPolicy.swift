@@ -20,9 +20,16 @@ final class SourcePolicy: SyntaxVisitor {
     }
 
     func check(_ source: String) throws {
-        guard ["unchecked", "unsafe", "preconcurrency", "diagnose"].contains(where: source.contains) else { return }
+        guard ["unchecked", "unsafe", "preconcurrency", "diagnose", "!"].contains(where: source.contains) else { return }
         walk(Parser.parse(source: source))
         if let violation { throw violation }
+    }
+
+    override func visit(_ node: TryExprSyntax) -> SyntaxVisitorContinueKind {
+        if node.questionOrExclamationMark?.tokenKind == .exclamationMark {
+            violation = Violation(path, "Forced try")
+        }
+        return .visitChildren
     }
 
     override func visit(_ node: AttributeSyntax) -> SyntaxVisitorContinueKind {

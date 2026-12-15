@@ -27,17 +27,17 @@ nonisolated enum AudioFileMetadata {
         try Task.checkCancellation()
         guard !url.needsDownload else { throw ReadError.offline }
         var handle: AudioFileID?
-        let status = AudioFileOpenURL(url as CFURL, .readPermission, 0, &handle)
-        guard status == noErr, let handle else { throw ReadError.unreadable(status) }
-        defer { AudioFileClose(handle) }
+        let status = unsafe AudioFileOpenURL(url as CFURL, .readPermission, 0, &handle)
+        guard status == noErr, let handle = unsafe handle else { throw ReadError.unreadable(status) }
+        defer { unsafe AudioFileClose(handle) }
 
-        guard let stream = property(handle, kAudioFilePropertyDataFormat, default: AudioStreamBasicDescription()),
+        guard let stream = unsafe property(handle, kAudioFilePropertyDataFormat, default: AudioStreamBasicDescription()),
               stream.mSampleRate.isFinite, stream.mSampleRate > 0,
               stream.mChannelsPerFrame > 0 else { throw ReadError.empty }
-        let duration = property(handle, kAudioFilePropertyEstimatedDuration, default: 0.0)
+        let duration = unsafe property(handle, kAudioFilePropertyEstimatedDuration, default: 0.0)
         guard let duration, duration.isFinite, duration > 0 else { throw ReadError.empty }
-        let bitrate = property(handle, kAudioFilePropertyBitRate, default: UInt32(0)).flatMap(positive)
-        let info = infoDictionary(handle)
+        let bitrate = unsafe property(handle, kAudioFilePropertyBitRate, default: UInt32(0)).flatMap(positive)
+        let info = unsafe infoDictionary(handle)
         let codec = AudioCodec(formatID: stream.mFormatID)
         let flac = codec == .flac ? try? FLACMetadata.load(url) : nil
         let items = flac == nil ? await metadata(at: url) : []
@@ -47,7 +47,7 @@ nonisolated enum AudioFileMetadata {
                 if let value = flac?[tag] { return value }
             }
             if let value = await text(in: items, identifiers) { return value }
-            return key.flatMap { clean(info[$0]) }
+            return key.flatMap { info[$0] }
         }
 
         let title = await value(["TITLE"], metadata: ["common/title", "id3/TIT2", "itsk/©nam"], info: "title")
@@ -56,12 +56,12 @@ nonisolated enum AudioFileMetadata {
         let albumArtist = await value(["ALBUMARTIST"], metadata: ["itsk/aART", "id3/TPE2"]) ?? ""
         let genre = await value(["GENRE"], metadata: ["id3/TCON", "itsk/©gen"], info: "genre") ?? ""
         let date = await value(["DATE", "YEAR", "ORIGINALDATE"], metadata: ["itsk/©day", "id3/TDRC", "id3/TYER", "common/creationDate"], info: "year")
-            ?? clean(info["recorded date"])
+            ?? info["recorded date"]
         let disc = position(flac?["DISCNUMBER"] ?? flac?["DISC"])
         let track = position(flac?["TRACKNUMBER"] ?? flac?["TRACK"])
         let nativeDisc = await position(in: items, ["itsk/disk", "id3/TPOS"])
         let nativeTrack = await position(in: items, ["itsk/trkn", "id3/TRCK"])
-        let fileTrack = position(clean(info["track number"]))
+        let fileTrack = position(info["track number"])
         return AudioTrack(
             id: url.path,
             url: url,
@@ -125,20 +125,29 @@ nonisolated enum AudioFileMetadata {
         return nil
     }
 
-    private static func property<T>(_ file: AudioFileID, _ key: AudioFilePropertyID, default value: T) -> T? {
+    private static func property<T: BitwiseCopyable>(_ file: AudioFileID, _ key: AudioFilePropertyID, default value: T) -> T? {
         var result = value
         var size = UInt32(MemoryLayout<T>.size)
         let status = withUnsafeMutableBytes(of: &result) {
-            AudioFileGetProperty(file, key, &size, $0.baseAddress!)
+            unsafe AudioFileGetProperty(file, key, &size, $0.baseAddress!)
         }
-        return status == noErr ? result : nil
+        return status == noErr && size == MemoryLayout<T>.size ? result : nil
     }
 
-    private static func infoDictionary(_ file: AudioFileID) -> [String: Any] {
+    private static func infoDictionary(_ file: AudioFileID) -> [String: String] {
         let value: Unmanaged<CFDictionary>? = nil
-        guard let result = property(file, kAudioFilePropertyInfoDictionary, default: value),
-              let result else { return [:] }
-        return result.takeRetainedValue() as NSDictionary as? [String: Any] ?? [:]
+        guard let result = unsafe property(file, kAudioFilePropertyInfoDictionary, default: value),
+              let dictionary = unsafe result?.takeRetainedValue() else { return [:] }
+        let info = dictionary as NSDictionary
+        var tags = [String: String]()
+        for key in ["title", "artist", "album", "genre", "year", "recorded date", "track number"] {
+            if let text = info[key] as? String {
+                tags[key] = clean(text)
+            } else if let number = info[key] as? NSNumber {
+                tags[key] = number.stringValue
+            }
+        }
+        return tags
     }
 
     private static func metadata(at url: URL) async -> [AVMetadataItem] {
@@ -187,15 +196,9 @@ nonisolated enum AudioFileMetadata {
         return Position()
     }
 
-    private static func clean(_ value: Any?) -> String? {
-        let text: String?
-        switch value {
-        case let string as String: text = string
-        case let number as NSNumber: text = number.stringValue
-        default: text = nil
-        }
-        let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed?.isEmpty == false ? trimmed : nil
+    private static func clean(_ text: String) -> String? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
     }
 
     private static func positive(_ value: UInt32) -> Int? { value > 0 ? Int(value) : nil }

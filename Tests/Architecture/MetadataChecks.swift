@@ -5,6 +5,10 @@ enum MetadataChecks {
     static func run(_ root: URL) async throws {
         let directory = root.resolvingSymlinksInPath().appending(path: "metadata", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        ArchitectureCheck.require(AudioTrack.artistNames("A Feat. B x C") == ["A", "B", "C"], "Lost guest artist")
+        ArchitectureCheck.require(AudioTrack.artistNames(" A;B FT c with D X É ") == ["A", "B", "c", "D", "É"],
+                                  "Changed mixed-case artist separators")
+        ArchitectureCheck.require(AudioTrack.artistNames("XTC, Earth & Wind") == ["XTC, Earth & Wind"], "Split a group")
         try await checkRepeatedComments(in: directory)
         try await checkArtistBoundaries(in: directory)
         try await checkAU(in: directory)

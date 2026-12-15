@@ -74,7 +74,7 @@ nonisolated struct AudioTrack: Identifiable, Codable, Hashable, Sendable {
             .joined(separator: " · ")
     }
 
-    private static let artistSeparator = try! NSRegularExpression(
+    private static let artistSeparator = try? NSRegularExpression(
         pattern: #"\s*;\s*|\s+x\s+|\s+(?:feat(?:uring|ured|ure)?|ft|with)\.?(?=\s|$)\s*"#,
         options: .caseInsensitive
     )
@@ -88,6 +88,11 @@ nonisolated struct AudioTrack: Identifiable, Codable, Hashable, Sendable {
 
     static func artistNames(_ value: String) -> [String] {
         let value = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let artistSeparator else {
+            let separators = /(?i)\s*;\s*|\s+x\s+|\s+(?:feat(?:uring|ured|ure)?|ft|with)\.?(?=\s|$)\s*/
+            let pieces = value.split(separator: separators).map(String.init)
+            return pieces.isEmpty ? [value] : pieces
+        }
         var start = value.startIndex
         var names: [String] = []
         for match in artistSeparator.matches(in: value, range: NSRange(value.startIndex..., in: value)) {

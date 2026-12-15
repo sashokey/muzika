@@ -1,27 +1,40 @@
 import Foundation
 
 nonisolated enum LyricsParser {
-    private static let lineStamp = try! NSRegularExpression(
-        pattern: #"^\[(\d+:[0-5]?\d(?:[.,:]\d{1,3})?)\][\t ]*"#
-    )
-    private static let wordStamp = try! NSRegularExpression(
-        pattern: #"<(\d+:[0-5]?\d(?:[.,:]\d{1,3})?)>"#
-    )
-    private static let metadata = try! NSRegularExpression(
-        pattern: #"^\[(?:ti|ar|al|by|offset|length|re|ve|tool|au|la|encoder|instrumental|x-[a-z0-9_-]+):.*\]$"#,
-        options: .caseInsensitive
-    )
-    private static let voice = try! NSRegularExpression(
-        pattern: #"^((?:<\d+:[0-5]?\d(?:[.,:]\d{1,3})?>[\t ]*)*)v\d+:[\t ]*"#,
-        options: .caseInsensitive
-    )
-    private static let offsetTag = try! NSRegularExpression(
-        pattern: #"^\[offset:\s*([+-]?\d+)\s*\]$"#, options: .caseInsensitive
-    )
-    private static let supplementTag = try! NSRegularExpression(
-        pattern: #"^\[x-(romaji-words|romaji|translation-words|translation):(\d+):([^\]]*)\]$"#,
-        options: .caseInsensitive
-    )
+    private struct Patterns {
+        let lineStamp: NSRegularExpression
+        let wordStamp: NSRegularExpression
+        let metadata: NSRegularExpression
+        let voice: NSRegularExpression
+        let offsetTag: NSRegularExpression
+        let supplementTag: NSRegularExpression
+    }
+
+    private static let patterns = Result {
+        Patterns(
+            lineStamp: try NSRegularExpression(
+                pattern: #"^\[(\d+:[0-5]?\d(?:[.,:]\d{1,3})?)\][\t ]*"#
+            ),
+            wordStamp: try NSRegularExpression(
+                pattern: #"<(\d+:[0-5]?\d(?:[.,:]\d{1,3})?)>"#
+            ),
+            metadata: try NSRegularExpression(
+                pattern: #"^\[(?:ti|ar|al|by|offset|length|re|ve|tool|au|la|encoder|instrumental|x-[a-z0-9_-]+):.*\]$"#,
+                options: .caseInsensitive
+            ),
+            voice: try NSRegularExpression(
+                pattern: #"^((?:<\d+:[0-5]?\d(?:[.,:]\d{1,3})?>[\t ]*)*)v\d+:[\t ]*"#,
+                options: .caseInsensitive
+            ),
+            offsetTag: try NSRegularExpression(
+                pattern: #"^\[offset:\s*([+-]?\d+)\s*\]$"#, options: .caseInsensitive
+            ),
+            supplementTag: try NSRegularExpression(
+                pattern: #"^\[x-(romaji-words|romaji|translation-words|translation):(\d+):([^\]]*)\]$"#,
+                options: .caseInsensitive
+            )
+        )
+    }
 
     private struct Cue {
         let source: Int
@@ -37,14 +50,14 @@ nonisolated enum LyricsParser {
         let endTimeMs: Double?
     }
 
-    static func parse(_ source: String) -> LyricsDocument? {
+    static func parse(_ source: String) throws -> LyricsDocument? {
         guard !Task.isCancelled else { return nil }
         let text = source.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{FEFF}")))
         guard !text.isEmpty else { return nil }
         if text.hasPrefix("<"), text.range(of: #"<(?:[\w.-]+:)?tt(?:[\s>])"#, options: [.regularExpression, .caseInsensitive]) != nil {
             return LyricsTTMLParser.parse(text)
         }
-        return parseLRC(text)
+        return try parseLRC(text, using: patterns.get())
     }
 
     static func merge(base: LyricsDocument?, saved: LyricsDocument) -> LyricsDocument {
@@ -87,7 +100,7 @@ nonisolated enum LyricsParser {
         return LyricsDocument(lines: merged)
     }
 
-    private static func parseLRC(_ source: String) -> LyricsDocument? {
+    private static func parseLRC(_ source: String, using patterns: Patterns) -> LyricsDocument? {
         var shift = 0.0
         var supplements: [Int: [String: Data]] = [:]
         var cues: [Cue] = []
@@ -96,29 +109,29 @@ nonisolated enum LyricsParser {
             var row = rawRow.trimmingCharacters(in: .whitespaces)
             guard !row.isEmpty else { continue }
 
-            if let tag = captures(in: row, with: supplementTag),
+            if let tag = captures(in: row, with: patterns.supplementTag),
                let key = Int(tag[2]), let value = Data(base64Encoded: tag[3]) {
                 let kind = tag[1].lowercased()
                 if supplements[key]?[kind] == nil { supplements[key, default: [:]][kind] = value }
                 continue
             }
-            if let tag = captures(in: row, with: offsetTag), let milliseconds = Double(tag[1]) {
+            if let tag = captures(in: row, with: patterns.offsetTag), let milliseconds = Double(tag[1]) {
                 shift = -milliseconds / 1_000
                 continue
             }
-            if captures(in: row, with: metadata) != nil { continue }
+            if captures(in: row, with: patterns.metadata) != nil { continue }
 
             var stamps: [Double] = []
-            while let tag = captures(in: row, with: lineStamp), let time = timestamp(tag[1]) {
+            while let tag = captures(in: row, with: patterns.lineStamp), let time = timestamp(tag[1]) {
                 stamps.append(time)
                 row.removeFirst(tag[0].count)
             }
             let isBackground = row.lowercased().hasPrefix("[bg:") && row.hasSuffix("]")
             if isBackground { row = String(row.dropFirst(4).dropLast()) }
-            if let tag = captures(in: row, with: voice) {
+            if let tag = captures(in: row, with: patterns.voice) {
                 row = tag[1].filter { !$0.isWhitespace } + row.dropFirst(tag[0].count)
             }
-            let enhanced = parseWords(row)
+            let enhanced = parseWords(row, using: patterns.wordStamp)
             if stamps.isEmpty {
                 let leadStart = isBackground ? cues.last(where: { !$0.isBackground && $0.time != nil })?.time : nil
                 let start = enhanced.words.first?.start ?? leadStart
@@ -179,7 +192,7 @@ nonisolated enum LyricsParser {
         return lower < times.count ? times[lower] : nil
     }
 
-    private static func parseWords(_ row: String) -> (text: String, words: [LyricsWord]) {
+    private static func parseWords(_ row: String, using wordStamp: NSRegularExpression) -> (text: String, words: [LyricsWord]) {
         let matches = wordStamp.matches(in: row, range: NSRange(row.startIndex..., in: row))
         var builder = LyricsTextBuilder()
         var position = row.startIndex
