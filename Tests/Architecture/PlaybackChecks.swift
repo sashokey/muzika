@@ -18,6 +18,7 @@ enum PlaybackChecks {
         func check(_ condition: Bool, _ message: String) {
             if !condition { failures.append(message) }
         }
+        try await AudioConcurrencyChecks.run(fixtures.appending(path: "Excerpt.flac"))
         try await checkManualNext(directory, check)
         try await checkSourceRemoval(directory, check)
         try await checkReplay(directory, check)

@@ -24,7 +24,7 @@ nonisolated enum PCMStreamError: LocalizedError {
     }
 }
 
-nonisolated struct PCMChunk: @unchecked Sendable {
+nonisolated struct PCMChunk {
     let buffer: AVAudioPCMBuffer
 }
 
@@ -44,17 +44,18 @@ private extension AVAudioFile {
     }
 }
 
-private nonisolated final class PCMConverterInput: @unchecked Sendable {
+private nonisolated struct PCMConverterInput {
     let file: AVAudioFile
-    var buffer: AVAudioPCMBuffer?
+    private var buffer: AVAudioPCMBuffer?
     var error: (any Error)?
-    private var ended = false
+    var ended: Bool
 
-    init(file: AVAudioFile) {
+    init(file: AVAudioFile, ended: Bool) {
         self.file = file
+        self.ended = ended
     }
 
-    func next(_ packets: AVAudioPacketCount, status: UnsafeMutablePointer<AVAudioConverterInputStatus>) -> AVAudioBuffer? {
+    mutating func next(_ packets: AVAudioPacketCount, status: UnsafeMutablePointer<AVAudioConverterInputStatus>) -> AVAudioBuffer? {
         let remaining = max(0, file.length - file.framePosition)
         guard !ended, remaining > 0, error == nil, packets > 0 else {
             status.pointee = .endOfStream
@@ -85,7 +86,8 @@ private nonisolated final class PCMConverterInput: @unchecked Sendable {
 actor PCMStream {
     private let file: AVAudioFile
     private let converter: AVAudioConverter?
-    private let input: PCMConverterInput?
+    private var inputEnded = false
+    private var inputError: (any Error)?
     private var remainingFrames: AVAudioFramePosition
     private var ended = false
     let initialPosition: Double
@@ -106,7 +108,6 @@ actor PCMStream {
         self.initialPosition = Double(start) / inputFormat.sampleRate
         if inputFormat == output {
             self.converter = nil
-            self.input = nil
         } else {
             guard let converter = AVAudioConverter(from: inputFormat, to: output) else {
                 throw PCMStreamError.unsupportedFormat
@@ -114,19 +115,24 @@ actor PCMStream {
             converter.primeMethod = .none
             converter.sampleRateConverterQuality = AVAudioQuality.high.rawValue
             self.converter = converter
-            self.input = PCMConverterInput(file: file)
         }
     }
 
-    func read() throws -> PCMChunk? {
+    func read() throws -> sending PCMChunk? {
         guard !ended, remainingFrames > 0 else { return nil }
         let frames = AVAudioFrameCount(min(remainingFrames, Int64(PCMStreamFormat.chunkFrames)))
         guard let buffer = AVAudioPCMBuffer(pcmFormat: PCMStreamFormat.format, frameCapacity: frames) else {
             throw PCMStreamError.unsupportedFormat
         }
-        if let converter, let input {
+        if let converter {
+            if let inputError { throw inputError }
+            var input = PCMConverterInput(file: file, ended: inputEnded)
             var conversionError: NSError?
-            let result = converter.convert(to: buffer, error: &conversionError, withInputFrom: input.next)
+            let result = converter.convert(to: buffer, error: &conversionError) { packets, status in
+                input.next(packets, status: status)
+            }
+            inputEnded = input.ended
+            inputError = input.error
             if let error = input.error ?? conversionError { throw error }
             if result == .error { throw PCMStreamError.unsupportedFormat }
             ended = result == .endOfStream

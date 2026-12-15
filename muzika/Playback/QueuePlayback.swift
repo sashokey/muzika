@@ -268,25 +268,18 @@ private nonisolated final class QueueSpectrumTap {
     }
 }
 
-private nonisolated final class QueueAudioInfoHistory: @unchecked Sendable {
+nonisolated final class QueueAudioInfoHistory: Sendable {
     private static let capacity = 131_072
     let enabled = Atomic(false)
     private let version = Atomic<UInt64>(0)
-    private let samples = UnsafeMutablePointer<Atomic<UInt64>>.allocate(capacity: capacity)
+    private let samples = UniqueArray<Atomic<UInt64>>(capacity: capacity) { storage in
+        for _ in 0..<capacity { storage.append(Atomic(0)) }
+    }
     private let rate = Atomic(0.0)
     private let firstFrame = Atomic<Int64>(0)
     private let endFrame = Atomic<Int64>(0)
 
     var sampleRate: Double { rate.load(ordering: .acquiring) }
-
-    init() {
-        for index in 0..<Self.capacity { (samples + index).initialize(to: Atomic(0)) }
-    }
-
-    deinit {
-        samples.deinitialize(count: Self.capacity)
-        samples.deallocate()
-    }
 
     func capture(_ buffer: UnsafeMutablePointer<AudioBufferList>, frames: Int, at time: CMTime,
                  sampleRate: Double, startsStream: Bool) {
@@ -307,6 +300,7 @@ private nonisolated final class QueueAudioInfoHistory: @unchecked Sendable {
               desired: previousVersion &+ 1, ordering: .sequentiallyConsistent).exchanged else { return }
         defer { version.store(previousVersion &+ 2, ordering: .sequentiallyConsistent) }
 
+        atomicMemoryFence(ordering: .releasing)
         let previousEnd = endFrame.load(ordering: .relaxed)
         let contiguous = !startsStream && self.sampleRate == sampleRate && abs(frame - previousEnd) <= 1
         let blockStart = contiguous ? previousEnd : frame
@@ -330,7 +324,7 @@ private nonisolated final class QueueAudioInfoHistory: @unchecked Sendable {
         let start = firstFrame.load(ordering: .relaxed)
         let end = endFrame.load(ordering: .relaxed)
         guard let frame = Self.frame(at: time, sampleRate: sampleRate), start <= frame, frame < end else {
-            return version.load(ordering: .sequentiallyConsistent) == snapshot ? .missing : .retry
+            return isCurrent(snapshot) ? .missing : .retry
         }
         let windowStart = frame - Int64(left.count / 2)
         left.update(repeating: 0)
@@ -343,8 +337,12 @@ private nonisolated final class QueueAudioInfoHistory: @unchecked Sendable {
             left[index] = Float(bitPattern: UInt32(truncatingIfNeeded: bits >> 32))
             right[index] = Float(bitPattern: UInt32(truncatingIfNeeded: bits))
         }
+        return isCurrent(snapshot) ? .samples(frame: frame, sampleRate: sampleRate) : .retry
+    }
+
+    private func isCurrent(_ snapshot: UInt64) -> Bool {
         atomicMemoryFence(ordering: .acquiringAndReleasing)
-        return version.load(ordering: .sequentiallyConsistent) == snapshot ? .samples(frame: frame, sampleRate: sampleRate) : .retry
+        return version.load(ordering: .sequentiallyConsistent) == snapshot
     }
 
     private static func frame(at time: CMTime, sampleRate: Double) -> Int64? {
