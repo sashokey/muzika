@@ -96,7 +96,7 @@ nonisolated enum LyricsLoader {
         var result: Result<Data, any Error>?
         var error: NSError?
         let coordinator = NSFileCoordinator(filePresenter: presenter)
-        coordinator.coordinate(readingItemAt: file, options: .withoutChanges, error: &error) { coordinatedURL in
+        unsafe coordinator.coordinate(readingItemAt: file, options: .withoutChanges, error: &error) { coordinatedURL in
             result = Result { try readData(at: coordinatedURL) }
         }
         if let error { throw error }

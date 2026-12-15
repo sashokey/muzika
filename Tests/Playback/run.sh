@@ -13,7 +13,7 @@ case "$mode" in
         ;;
 esac
 
-bash "$root/Scripts/check-swift.sh"
+bash "$root/Scripts/check-swift.sh" Playback
 scratch="$(mktemp -d "${TMPDIR:-/tmp}/muzika-playback.XXXXXXXX")"
 scratch="$(cd "$scratch" && pwd -P)"
 if [[ "$mode" == --fixtures ]]; then
@@ -53,7 +53,7 @@ files=()
 while IFS= read -r -d "" file; do files+=("$file"); done < <(
     find "$root/muzika" -name '*.swift' ! -name MuzikaApp.swift -print0
 )
-xcrun swiftc -swift-version 6 -warnings-as-errors -O -whole-module-optimization -parse-as-library -D MUZIKA_PLAYBACK_TESTS \
+xcrun swiftc -swift-version 6 -warnings-as-errors -strict-concurrency=complete -strict-memory-safety -O -whole-module-optimization -parse-as-library -D MUZIKA_PLAYBACK_TESTS \
     -target arm64-apple-macosx27.0 \
     -Xfrontend -disable-sandbox -module-cache-path "${MUZIKA_PLAYBACK_MODULE_CACHE:-$scratch/module-cache}" \
     "$root/Tests/Playback/ConfirmedPlaybackCheck.swift" "${files[@]}" -o "$app/Contents/MacOS/ConfirmedPlaybackCheck"

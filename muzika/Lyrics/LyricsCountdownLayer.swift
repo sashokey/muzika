@@ -84,12 +84,12 @@ final class LyricsCountdownLayer {
     }
 
     private static func image(_ line: CTLine, size: CGSize, scale: CGFloat) -> CGImage? {
-        guard let context = CGContext(data: nil, width: Int(ceil(size.width * scale)), height: Int(ceil(size.height * scale)),
+        guard let context = unsafe CGContext(data: nil, width: Int(ceil(size.width * scale)), height: Int(ceil(size.height * scale)),
                                       bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
                                       bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
         var ascent: CGFloat = 0
         var descent: CGFloat = 0
-        _ = CTLineGetTypographicBounds(line, &ascent, &descent, nil)
+        _ = unsafe CTLineGetTypographicBounds(line, &ascent, &descent, nil)
         context.scaleBy(x: scale, y: scale)
         context.textPosition = CGPoint(x: 24, y: (size.height - ascent - descent) / 2 + descent)
         CTLineDraw(line, context)

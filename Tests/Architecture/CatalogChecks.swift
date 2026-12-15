@@ -408,8 +408,8 @@ enum CatalogChecks {
         let f = try Fixture(root, name: "unchanged")
         await f.library.addSource(f.directory)
         func inode() throws -> UInt64 {
-            let attributes = try FileManager.default.attributesOfItem(atPath: f.index.path)
-            guard let value = attributes[.systemFileNumber] as? NSNumber else { throw CocoaError(.fileReadUnknown) }
+            guard let value = try FileManager.default.attributesOfItem(atPath: f.index.path)[.systemFileNumber] as? NSNumber
+            else { throw CocoaError(.fileReadUnknown) }
             return value.uint64Value
         }
         let before = try inode()

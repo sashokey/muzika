@@ -126,7 +126,7 @@ private struct WindowTitlebar: NSViewRepresentable {
         func update(showsTitle: Bool, filter: WindowLibraryFilter?) {
             self.showsTitle = showsTitle
             self.filter = filter
-            if let window { updateAccessories(in: window) }
+            if let window = unsafe window { updateAccessories(in: window) }
         }
 
         @objc private func filterChanged(_ sender: NSSearchField) {
@@ -134,7 +134,7 @@ private struct WindowTitlebar: NSViewRepresentable {
         }
 
         override func viewWillMove(toWindow newWindow: NSWindow?) {
-            if let window, window !== newWindow {
+            if let window = unsafe window, window !== newWindow {
                 NotificationCenter.default.removeObserver(self, name: NSWindow.didResizeNotification, object: window)
                 setAccessory(accessory, visible: false, in: window)
                 setAccessory(filterAccessory, visible: false, in: window)
@@ -145,7 +145,7 @@ private struct WindowTitlebar: NSViewRepresentable {
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            guard let window else { return }
+            guard let window = unsafe window else { return }
             window.titlebarAppearsTransparent = true
             window.titlebarSeparatorStyle = .none
             window.titleVisibility = .hidden
@@ -158,11 +158,11 @@ private struct WindowTitlebar: NSViewRepresentable {
 
         override func layout() {
             super.layout()
-            if let window { centerFilter(in: window) }
+            if let window = unsafe window { centerFilter(in: window) }
         }
 
         @objc private func windowDidResize(_ notification: Notification) {
-            if let window { centerFilter(in: window) }
+            if let window = unsafe window { centerFilter(in: window) }
         }
 
         private func updateAccessories(in window: NSWindow) {
@@ -182,7 +182,7 @@ private struct WindowTitlebar: NSViewRepresentable {
         private func centerFilter(in window: NSWindow) {
             guard filter != nil, let filterLeading else { return }
             let container = filterAccessory.view
-            guard container.window === window else { return }
+            guard unsafe container.window === window else { return }
             let frame = container.convert(container.bounds, to: nil)
             let rtl = window.windowTitlebarLayoutDirection == .rightToLeft
             let detailOffset = BrowseLayout.detailLeadingInset / 2
@@ -212,7 +212,7 @@ private struct WindowTitlebar: NSViewRepresentable {
 
 private final class TitlebarSearchField: NSSearchField {
     override var focusRingMaskBounds: NSRect {
-        guard let superview else { return bounds }
+        guard let superview = unsafe superview else { return bounds }
         return convert(superview.bounds, from: superview)
     }
 

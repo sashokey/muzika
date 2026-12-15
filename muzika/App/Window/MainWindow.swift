@@ -8,7 +8,7 @@ struct MainWindow: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.controlSize) private var controlSize
-    @State private var shortcutMonitor: Any?
+    @State private var shortcutMonitor: (@MainActor () -> Void)?
     @State private var showDrop = false
     @State private var libraryToolbarInset: CGFloat?
     @State private var visibleWindow = false
@@ -41,7 +41,7 @@ struct MainWindow: View {
                 NowPlayingView(state: state, visibleWindow: visibleWindow, openingAnimation: playerAnimation) { inset in
                     if inset != nil || !state.showingPlayer { libraryToolbarInset = inset }
                 }
-                    .transition(.asymmetric(insertion: .identity, removal: .opacity))
+                    .transition(.asymmetric(insertion: .identity, removal: unsafe .opacity))
                     .zIndex(1)
             }
         }
@@ -80,7 +80,7 @@ struct MainWindow: View {
         .onAppear { installKeyboard() }
         .onDisappear {
             state.playback.setProgressUpdatesEnabled(false)
-            if let shortcutMonitor { NSEvent.removeMonitor(shortcutMonitor) }
+            shortcutMonitor?()
             shortcutMonitor = nil
         }
         .onChange(of: state.playback.current == nil) { _, empty in
@@ -123,6 +123,8 @@ struct MainWindow: View {
             }
             shortcut.perform(in: state)
             return nil
+        }.map { token -> @MainActor () -> Void in
+            { NSEvent.removeMonitor(token) }
         }
     }
 
@@ -162,7 +164,7 @@ private struct WindowVisibilityReader: NSViewRepresentable {
             super.viewDidMoveToWindow()
             let center = NotificationCenter.default
             center.removeObserver(self)
-            if let window {
+            if let window = unsafe window {
                 center.addObserver(self, selector: #selector(reportVisibility),
                                    name: NSWindow.didChangeOcclusionStateNotification, object: window)
             }
@@ -170,7 +172,7 @@ private struct WindowVisibilityReader: NSViewRepresentable {
         }
 
         @objc private func reportVisibility() {
-            onChange?(window?.occlusionState.contains(.visible) == true)
+            onChange?((unsafe window)?.occlusionState.contains(.visible) == true)
         }
     }
 }

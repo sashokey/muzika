@@ -245,8 +245,8 @@ enum PerformanceProbe {
                 while ContinuousClock.now < deadline {
                     fixture.host.layoutSubtreeIfNeeded()
                     if let scroll = try? fixture.lyricsScrollView(),
-                       let rows = scroll.documentView?.accessibilityChildren(),
-                       rows.compactMap({ ($0 as? NSAccessibilityElement)?.accessibilityLabel() }).contains(updated) {
+                       let rows = scroll.documentView?.accessibilityChildren() as? [NSAccessibilityElement],
+                       rows.compactMap({ $0.accessibilityLabel() }).contains(updated) {
                         return
                     }
                     try await Task.sleep(for: .milliseconds(50))
@@ -437,7 +437,7 @@ enum PerformanceProbe {
         }
         func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
         guard let row = descendants(host).compactMap({ $0 as? NativeGroupCard }).first(where: { !$0.isHidden }),
-              let viewport = row.superview else {
+              let viewport = unsafe row.superview else {
             throw HomeScrollCheck.Failure("Could not lay out a native Genres row")
         }
         let center = CGPoint(x: row.frame.minX + 18, y: row.frame.midY - 0.5)
@@ -459,7 +459,7 @@ enum PerformanceProbe {
         }) else { throw HomeScrollCheck.Failure("Genres did not show the playback overlay on the hovered artwork") }
         try move(to: CGPoint(x: -100, y: -100))
         for _ in 0..<40 {
-            if overlay.isHidden || overlay.superview == nil { return }
+            if overlay.isHidden || (unsafe overlay.superview) == nil { return }
             try await Task.sleep(for: .milliseconds(25))
         }
         throw HomeScrollCheck.Failure("Genres kept the playback overlay visible after pointer exit")
@@ -510,23 +510,8 @@ enum PerformanceProbe {
         if !failures.isEmpty { throw HomeScrollCheck.Failure(failures.joined(separator: ", ")) }
 
         let url = BenchmarkPaths.scratch.appending(path: "sustained-tone-\(UUID().uuidString).caf")
-        let format = PCMStreamFormat.format
-        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 144_000)!
-        buffer.frameLength = buffer.frameCapacity
-        guard buffer.stride == 1, buffer.format.channelCount == 2,
-              let channels = unsafe buffer.floatChannelData else { throw PCMStreamError.unsupportedFormat }
-        var left = unsafe MutableSpan(_unsafeStart: channels[0], count: Int(buffer.frameLength))
-        var right = unsafe MutableSpan(_unsafeStart: channels[1], count: Int(buffer.frameLength))
-        for frame in 0..<Int(buffer.frameLength) {
-            let value = Float(0.5 * sin(2 * Double.pi * 1_000 * Double(frame) / rate))
-            left[frame] = value
-            right[frame] = -value
-        }
-        do {
-            var settings = format.settings
-            settings[AVLinearPCMIsNonInterleaved] = false
-            let file = try AVAudioFile(forWriting: url, settings: settings)
-            try file.write(from: buffer)
+        try writeStereo(url, frames: 144_000) { frame in
+            Float(0.5 * sin(2 * Double.pi * 1_000 * Double(frame) / rate))
         }
 
         let playback = try PCMPlayback(mode: .offline)
@@ -560,26 +545,30 @@ enum PerformanceProbe {
         }
     }
 
+    private static func writeStereo(_ url: URL, frames: AVAudioFrameCount, signal: (Int) -> Float) throws {
+        let format = PCMStreamFormat.format
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames),
+              let output = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: format.sampleRate,
+                                         channels: 2, interleaved: true),
+              buffer.stride == 1, format.channelCount == 2,
+              let channels = unsafe buffer.floatChannelData else { throw PCMStreamError.unsupportedFormat }
+        buffer.frameLength = frames
+        var left = unsafe MutableSpan(_unsafeStart: channels[0], count: Int(frames))
+        var right = unsafe MutableSpan(_unsafeStart: channels[1], count: Int(frames))
+        for frame in 0..<Int(frames) {
+            let value = signal(frame)
+            left[frame] = value
+            right[frame] = -value
+        }
+        let file = try AVAudioFile(forWriting: url, settings: output.settings)
+        try file.write(from: buffer)
+    }
+
     private static func verifyAudioInfoSpectrumTiming() async throws {
         let url = BenchmarkPaths.scratch.appending(path: "spectrum-\(UUID().uuidString).caf")
-        let format = PCMStreamFormat.format
-        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 48_000)!
-        buffer.frameLength = buffer.frameCapacity
-        guard buffer.stride == 1, buffer.format.channelCount == 2,
-              let channels = unsafe buffer.floatChannelData else { throw PCMStreamError.unsupportedFormat }
-        var left = unsafe MutableSpan(_unsafeStart: channels[0], count: Int(buffer.frameLength))
-        var right = unsafe MutableSpan(_unsafeStart: channels[1], count: Int(buffer.frameLength))
-        for frame in 0..<Int(buffer.frameLength) {
+        try writeStereo(url, frames: 48_000) { frame in
             let frequency: Float = (7500..<8192).contains(frame) ? 1000 : 0
-            let level: Float = 0.5 * sin(2 * Float.pi * frequency * Float(frame) / 48_000)
-            left[frame] = level
-            right[frame] = -level
-        }
-        do {
-            var settings = format.settings
-            settings[AVLinearPCMIsNonInterleaved] = false
-            let file = try AVAudioFile(forWriting: url, settings: settings)
-            try file.write(from: buffer)
+            return 0.5 * sin(2 * Float.pi * frequency * Float(frame) / 48_000)
         }
 
         let playback = try PCMPlayback(mode: .offline)
@@ -654,12 +643,14 @@ enum PerformanceProbe {
             .foregroundStyle(.white).environment(\.displayScale, scale))
         renderer.scale = scale
         guard let image = renderer.cgImage,
-              let context = CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8,
+              let context = unsafe CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8,
                                       bytesPerRow: image.width * 4, space: CGColorSpaceCreateDeviceRGB(),
                                       bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
-              let bytes = context.data?.assumingMemoryBound(to: UInt8.self) else {
+              let data = unsafe context.data else {
             throw HomeScrollCheck.Failure("Could not render Audio info spectrum")
         }
+        defer { withExtendedLifetime(context) {} }
+        let bytes = unsafe Span(_unsafeStart: data.assumingMemoryBound(to: UInt8.self), count: context.bytesPerRow * image.height)
         context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
         var bars: [(start: Int, width: Int, height: Int)] = []
         var run = (start: 0, width: 0, height: 0)
@@ -906,12 +897,12 @@ enum PerformanceProbe {
                 throw HomeScrollCheck.Failure("The reusable wave frame could not begin")
             }
             let bytes = [surface.height, surface.lighting]
-            let actualDigests = bytes.map { SHA256.hash(data: $0).map { String(format: "%02x", $0) }.joined() }
+            let actualDigests = bytes.map { SHA256.hash(data: $0).map { ($0 < 16 ? "0" : "") + String($0, radix: 16) }.joined() }
             try checkWaveMaps(actualDigests == digests, "Reusable CPU payloads differed from the v23 map bytes")
             let textureBytes = textures.map { texture in
                 var data = Data(count: WaveHeightField.Surface.byteCount)
-                data.withUnsafeMutableBytes {
-                    texture.getBytes($0.baseAddress!, bytesPerRow: 256,
+                unsafe data.withUnsafeMutableBytes {
+                    unsafe texture.getBytes($0.baseAddress!, bytesPerRow: 256,
                                      from: MTLRegionMake2D(0, 0, 64, 48), mipmapLevel: 0)
                 }
                 return data
@@ -938,7 +929,7 @@ enum PerformanceProbe {
             command.waitUntilCompleted()
             try checkWaveMaps(command.status == .completed && presentation.complete(submission, succeeded: true),
                               "The completed command did not release ownership")
-            return bytes.map { $0.withUnsafeBytes { UInt(bitPattern: $0.baseAddress!) } }
+            return bytes.map { unsafe $0.withUnsafeBytes { UInt(bitPattern: $0.baseAddress!) } }
         }
 
         let first = try verifyFrame(tone: 0.8, digests: [
@@ -995,8 +986,8 @@ enum PerformanceProbe {
     private static func rasterizedWave(_ image: CIImage, extent: CGRect, colorSpace: CGColorSpace?, context: CIContext) -> Data {
         let stride = Int(extent.width) * 4
         var data = Data(count: stride * Int(extent.height))
-        data.withUnsafeMutableBytes {
-            context.render(image, toBitmap: $0.baseAddress!, rowBytes: stride,
+        unsafe data.withUnsafeMutableBytes {
+            unsafe context.render(image, toBitmap: $0.baseAddress!, rowBytes: stride,
                            bounds: extent, format: .RGBA8, colorSpace: colorSpace)
         }
         return data
@@ -1060,7 +1051,9 @@ enum PerformanceProbe {
             }
             let timedLyrics = (0..<40).map { index -> String in
                 let timestamp = index * 25
-                return String(format: "[00:%02d.%02d]Fixture lyric line %d", timestamp / 100, timestamp % 100, index)
+                let seconds = String("0\(timestamp / 100)".suffix(2))
+                let fraction = String("0\(timestamp % 100)".suffix(2))
+                return "[00:\(seconds).\(fraction)]Fixture lyric line \(index)"
             }.joined(separator: "\n")
             try timedLyrics.write(
                 to: trackURL(0).deletingPathExtension().appendingPathExtension("lrc"), atomically: true, encoding: .utf8
@@ -1131,18 +1124,20 @@ enum PerformanceProbe {
             let width = Int(clip.bounds.width.rounded(.down))
             let height = Int(clip.bounds.height.rounded(.down))
             guard width > 0, height > 0,
-                  let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                  let context = unsafe CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
                                           bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
                                           bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
-                  let bytes = context.data?.assumingMemoryBound(to: UInt8.self) else {
+                  let data = unsafe context.data else {
                 throw CocoaError(.validationMissingMandatoryProperty)
             }
             context.translateBy(x: 0, y: CGFloat(height))
             context.scaleBy(x: 1, y: -1)
             context.translateBy(x: -layer.bounds.minX, y: -layer.bounds.minY)
             layer.render(in: context)
+            defer { withExtendedLifetime(context) {} }
+            let bytes = unsafe Span(_unsafeStart: data.assumingMemoryBound(to: UInt8.self), count: context.bytesPerRow * height)
             for y in Int(Double(height) * 0.27)..<Int(Double(height) * 0.53) {
-                let row = bytes + y * context.bytesPerRow
+                let row = bytes.extracting(droppingFirst: y * context.bytesPerRow)
                 if stride(from: 3, to: width * 4, by: 4).contains(where: { row[$0] >= 240 }) { return }
             }
             throw CocoaError(.validationMissingMandatoryProperty)
@@ -1178,8 +1173,8 @@ enum PerformanceProbe {
             let color = CGColorSpace(name: CGColorSpace.sRGB)!
             let shades: [CGColor] = [CGColor(red: 0.8, green: 0.22, blue: 0.12, alpha: 1),
                 CGColor(red: 0.12, green: 0.22, blue: 0.8, alpha: 1)]
-            guard let gradient = CGGradient(colorsSpace: color, colors: shades as CFArray, locations: nil),
-                  let canvas = CGContext(data: nil, width: 320, height: 320, bitsPerComponent: 8, bytesPerRow: 0,
+            guard let gradient = unsafe CGGradient(colorsSpace: color, colors: shades as CFArray, locations: nil),
+                  let canvas = unsafe CGContext(data: nil, width: 320, height: 320, bitsPerComponent: 8, bytesPerRow: 0,
                     space: color, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { throw CocoaError(.fileWriteUnknown) }
             canvas.drawLinearGradient(gradient, start: .zero, end: CGPoint(x: 320, y: 320), options: [])
             guard let image = canvas.makeImage(),
@@ -1193,8 +1188,9 @@ enum PerformanceProbe {
             var output = Data()
             func text(_ value: String) { output.append(contentsOf: value.utf8) }
             func number<T: FixedWidthInteger>(_ value: T) {
-                var little = value.littleEndian
-                withUnsafeBytes(of: &little) { output.append(contentsOf: $0) }
+                for shift in stride(from: 0, to: T.bitWidth, by: 8) {
+                    output.append(UInt8(truncatingIfNeeded: value >> shift))
+                }
             }
             text("RIFF")
             number(byteCount + 36)

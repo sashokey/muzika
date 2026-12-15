@@ -149,7 +149,7 @@ private struct ShuffleGlow: NSViewRepresentable {
 
         private func updateAnimation() {
             for (glow, lobe) in zip(glowLayers, ShuffleGlowMotion.lobes) {
-                if animates, window != nil, !animationBounds.isEmpty, glow.contents != nil {
+                if animates, unsafe window != nil, !animationBounds.isEmpty, glow.contents != nil {
                     if glow.animation(forKey: "glow") == nil {
                         glow.add(animation(for: lobe), forKey: "glow")
                     }
@@ -187,7 +187,7 @@ private struct ShuffleGlow: NSViewRepresentable {
             return group
         }
 
-        private func keyframes(_ property: String, _ values: [Any]) -> CAKeyframeAnimation {
+        private func keyframes(_ property: String, _ values: [NSValue]) -> CAKeyframeAnimation {
             let animation = CAKeyframeAnimation(keyPath: property)
             animation.values = values
             animation.keyTimes = Self.keyTimes
@@ -199,7 +199,7 @@ private struct ShuffleGlow: NSViewRepresentable {
         private static func texture(color: UInt32) -> CGImage? {
             let size = 64
             let space = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
-            guard let context = CGContext(data: nil, width: size, height: size, bitsPerComponent: 8,
+            guard let context = unsafe CGContext(data: nil, width: size, height: size, bitsPerComponent: 8,
                                           bytesPerRow: 0, space: space,
                                           bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
             let red = CGFloat((color >> 16) & 255) / 255
@@ -208,7 +208,7 @@ private struct ShuffleGlow: NSViewRepresentable {
             let colors: [CGColor] = [1.0, 0.89, 0.29, 0].map {
                 CGColor(red: red, green: green, blue: blue, alpha: $0)
             }
-            guard let gradient = CGGradient(colorsSpace: space, colors: colors as CFArray,
+            guard let gradient = unsafe CGGradient(colorsSpace: space, colors: colors as CFArray,
                                             locations: [0, 0.37, 0.69, 1]) else { return nil }
             let radius = CGFloat(size) / 2
             let center = CGPoint(x: radius, y: radius)

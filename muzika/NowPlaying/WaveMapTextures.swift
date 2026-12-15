@@ -31,8 +31,9 @@ final class WaveMapTextures {
     }
 
     private static func replace(_ texture: any MTLTexture, with bytes: Data) {
-        bytes.withUnsafeBytes {
-            texture.replace(region: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0,
+        precondition(bytes.count == rowBytes * height)
+        unsafe bytes.withUnsafeBytes {
+            unsafe texture.replace(region: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0,
                             withBytes: $0.baseAddress!, bytesPerRow: rowBytes)
         }
     }

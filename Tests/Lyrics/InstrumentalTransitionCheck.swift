@@ -71,13 +71,13 @@ private struct InstrumentalTransitionCheck {
             apply(time)
 
             let scroll = try require(tiles.animation(forKey: "lyrics-scroll") as? CABasicAnimation, "Missing scroll easing")
-            let start = screenY(line, in: view) + number(scroll.fromValue)
+            let start = screenY(line, in: view) + number(scroll.fromValue as? NSNumber)
             try expect(abs(start - before) < 0.75, "Incoming line jumped by \(start - before) pt")
             try expect(countdown.superlayer === tiles, "Countdown vanished in one frame")
             try expect(abs(screenY(countdown, in: view) - countdownY) < 0.75, "Countdown moved before fading")
             try expect(countdown.opacity == 0 && ink.opacity == 0.65, "The next lyric must start at its unfilled brightness")
 
-            try expect(abs(screenY(line, in: view) + number(scroll.toValue) - anchor) < 0.75,
+            try expect(abs(screenY(line, in: view) + number(scroll.toValue as? NSNumber) - anchor) < 0.75,
                        "Incoming line must target the 36% anchor")
             apply(time, reduceMotion: true)
             try expect(countdown.superlayer == nil, "The countdown remained after the transition was canceled")
@@ -619,8 +619,8 @@ private struct InstrumentalTransitionCheck {
         layer.frame.minY - view.contentView.bounds.minY
     }
 
-    private func number(_ value: Any?) -> CGFloat {
-        CGFloat((value as? NSNumber)?.doubleValue ?? .nan)
+    private func number(_ value: NSNumber?) -> CGFloat {
+        CGFloat(value?.doubleValue ?? .nan)
     }
 
     private func expect(_ result: @autoclosure () -> Bool, _ message: String) throws {

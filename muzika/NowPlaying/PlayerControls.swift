@@ -289,21 +289,23 @@ private struct VolumeScroll: NSViewRepresentable {
 
 private final class VolumeScrollView: NSView {
     var change: ((Double) -> Bool)?
-    private var monitor: Any?
+    private var monitor: (@MainActor () -> Void)?
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
-        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor?()
         monitor = nil
         super.viewWillMove(toWindow: newWindow)
         guard newWindow != nil else { return }
         monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
-            guard let self, let window = self.window, event.window === window,
+            guard let self, let window = unsafe self.window, event.window === window,
                   self.bounds.intersection(self.visibleRect).contains(self.convert(event.locationInWindow, from: nil)),
                   !event.scrollingDeltaY.isZero, event.momentumPhase.isEmpty else { return event }
             let scale = event.hasPreciseScrollingDeltas ? 0.0025 : 0.035
             return self.change?(event.scrollingDeltaY * scale) == true ? nil : event
+        }.map { token -> @MainActor () -> Void in
+            { NSEvent.removeMonitor(token) }
         }
     }
 }
@@ -313,8 +315,12 @@ func elapsedLabel(_ seconds: Double) -> String {
 }
 
 func elapsedLabel(_ value: Int) -> String {
-    if value >= 3600 { return String(format: "%d:%02d:%02d", value / 3600, value / 60 % 60, value % 60) }
-    return String(format: "%d:%02d", value / 60, value % 60)
+    let minutes = value / 60
+    let seconds = value % 60
+    let tail = seconds < 10 ? "0\(seconds)" : String(seconds)
+    guard minutes >= 60 else { return "\(minutes):\(tail)" }
+    let middle = minutes % 60
+    return "\(minutes / 60):\(middle < 10 ? "0" : "")\(middle):\(tail)"
 }
 
 func volumeSymbol(_ volume: Double) -> String {

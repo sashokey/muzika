@@ -107,7 +107,7 @@ private enum BrowseGridItems {
     private static func sameStorage<Item>(_ lhs: [Item], _ rhs: [Item]) -> Bool {
         guard lhs.count == rhs.count else { return false }
         return lhs.withUnsafeBufferPointer { left in
-            rhs.withUnsafeBufferPointer { right in left.baseAddress == right.baseAddress }
+            rhs.withUnsafeBufferPointer { right in unsafe left.baseAddress == right.baseAddress }
         }
     }
 }
@@ -458,7 +458,7 @@ private struct GroupGridSurface: NSViewRepresentable {
         }
 
         override func viewWillMove(toWindow newWindow: NSWindow?) {
-            if let window, window !== newWindow {
+            if let window = unsafe window, window !== newWindow {
                 for name in [NSWindow.didResignKeyNotification, NSWindow.didBecomeKeyNotification] {
                     NotificationCenter.default.removeObserver(self, name: name, object: window)
                 }
@@ -470,7 +470,7 @@ private struct GroupGridSurface: NSViewRepresentable {
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            if let window {
+            if let window = unsafe window {
                 for name in [NSWindow.didResignKeyNotification, NSWindow.didBecomeKeyNotification] {
                     NotificationCenter.default.addObserver(self, selector: #selector(keyWindowChanged), name: name, object: window)
                 }
@@ -505,7 +505,7 @@ private struct GroupGridSurface: NSViewRepresentable {
         @objc private func keyWindowChanged() { updateInteraction() }
 
         private func connectToScrollView() {
-            let next = window == nil ? nil : enclosingScrollView?.contentView
+            let next = (unsafe window) == nil ? nil : enclosingScrollView?.contentView
             guard clip !== next else { return }
             NotificationCenter.default.removeObserver(self, name: NSView.boundsDidChangeNotification, object: clip)
             clip = next
@@ -691,7 +691,7 @@ private struct GroupGridSurface: NSViewRepresentable {
                     reconcilePlaybackEffects()
                 }
             }
-            guard nativeCards, !requiresRefresh, let configuration, let window, window.isKeyWindow else {
+            guard nativeCards, !requiresRefresh, let configuration, let window = unsafe window, window.isKeyWindow else {
                 hover.clear()
                 return
             }

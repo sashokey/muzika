@@ -134,6 +134,66 @@ class SwiftPolicyTests(unittest.TestCase):
                     self.verify(path)
             (self.root / path).unlink()
 
+    def test_driver_overrides(self) -> None:
+        for key, value in (("ADDITIONAL_SWIFT_DRIVER_FLAGS", "-Wwarning StrictMemorySafety"),
+                           ("OTHER_SWIFT_FLAGS", "@hidden.rsp")):
+            with self.subTest(key=key):
+                self.verify(key, **{key: value})
+
+    def test_inferred_closure_parameter(self) -> None:
+        source = ("import Foundation\nfunc probe() {\n"
+                  "    UserDefaults.standard.dictionaryRepresentation().values.forEach { item in print(item) }\n}\n")
+        (self.root / "muzika/Probe.swift").write_text(source)
+        result = subprocess.run(["bash", self.root / "Scripts/check-swift.sh"], capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Any", result.stderr)
+        self.assertIn("Probe.swift", result.stderr)
+
+    def test_memory_settings(self):
+        for key, value in (("SWIFT_STRICT_MEMORY_SAFETY", "NO"), ("SWIFT_STRICT_CONCURRENCY", "minimal"),
+                           ("OTHER_SWIFT_FLAGS", "-strict-memory-safety:migrate")):
+            with self.subTest(key=key):
+                self.verify(key, **{key: value})
+        for setting in ("SWIFT_STRICT_MEMORY_SAFETY = YES;", "SWIFT_STRICT_CONCURRENCY = complete;"):
+            with self.subTest(setting=setting):
+                self.replace(PROJECT, setting, "")
+                self.verify(PROJECT)
+
+    def test_type_erasure(self):
+        path = "Tests/Boundary.swift"
+        (self.root / path).write_text('let message = "Any"\nlet error: (any Error)? = nil')
+        self.verify()
+        for source in ("var data: Any?", "typealias Hidden = [String: Any]", "let data = 1 as Any",
+                       "@safe struct Hidden { let pointer: UnsafeRawPointer }"):
+            with self.subTest(source=source):
+                (self.root / path).write_text(source)
+                self.verify(path)
+
+    def test_unsafe_code_stops_compilation(self):
+        path = self.root / "Scripts/UnsafeProbe.swift"
+        path.write_text("func read(_ pointer: UnsafePointer<Int>) -> Int { pointer.pointee }")
+        result = subprocess.run(["bash", self.root / "Scripts/check-swift.sh"], capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("UnsafeProbe.swift", result.stderr)
+        self.assertIn("StrictMemorySafety", result.stderr)
+
+    def test_inferred_type_erasure(self):
+        source = "import Foundation\nfunc probe() { let item = UserDefaults.standard.object(forKey: \"value\"); print(item as? Int ?? 0) }"
+        (self.root / "muzika/Probe.swift").write_text(source)
+        result = subprocess.run(["bash", self.root / "Scripts/check-swift.sh"], capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Any", result.stderr)
+        self.assertIn("Probe.swift", result.stderr)
+
+    def test_direct_memory_flags(self):
+        for suite in RUNNERS:
+            path = f"Tests/{suite}/run.sh"
+            for flag in ("-strict-memory-safety", "-strict-concurrency=complete"):
+                with self.subTest(suite=suite, flag=flag):
+                    self.replace(path, flag, "")
+                    self.verify(path)
+            shutil.copy(ROOT / path, self.root / path)
+
     def test_project_settings(self):
         for before, after in (("SWIFT_VERSION = 6.0;", "SWIFT_VERSION = 5.0;"),
                               ("SWIFT_VERSION = 6.0;", ""),
@@ -165,7 +225,7 @@ class SwiftPolicyTests(unittest.TestCase):
                          "-swift-version 6 -warnings-as-errors -Wwarning DeprecatedDeclaration",
                          "-swift-version 6 -warnings-as-errors -swift-version 5"):
                 with self.subTest(suite=suite, flag=flag):
-                    self.replace(path, "-swift-version 6 -warnings-as-errors", flag)
+                    self.replace(path, "-swift-version 6 -warnings-as-errors -strict-concurrency=complete -strict-memory-safety", flag)
                     self.verify(path)
             shutil.copy(ROOT / path, self.root / path)
 

@@ -13,9 +13,9 @@ enum HomeScrollCheck {
               let layers = glow.layer?.sublayers, !layers.isEmpty else {
             throw Failure("Home Shuffle glow is missing")
         }
-        var ancestor = glow.superview
+        var ancestor = unsafe glow.superview
         while let view = ancestor, !(view is NSScrollView) {
-            ancestor = view.superview
+            ancestor = unsafe view.superview
         }
         guard let scroll = ancestor as? NSScrollView else {
             throw Failure("Home Shuffle is outside the scroll view")

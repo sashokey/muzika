@@ -35,7 +35,7 @@ final class NativeGroupCard: NSButton {
     override var isEnabled: Bool {
         didSet {
             if isEnabled != oldValue {
-                window?.invalidateCursorRects(for: self)
+                (unsafe window)?.invalidateCursorRects(for: self)
             }
         }
     }
@@ -87,7 +87,7 @@ final class NativeGroupCard: NSButton {
         scale = displayScale
         if self.frame != frame { self.frame = frame }
         if hadPrimaryAction != (select != nil) {
-            window?.invalidateCursorRects(for: self)
+            (unsafe window)?.invalidateCursorRects(for: self)
         }
         setAccessibilityRole(select == nil && playArtwork == nil ? .group : .button)
         setAccessibilityLabel(item.title)

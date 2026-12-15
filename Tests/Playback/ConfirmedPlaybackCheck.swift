@@ -76,11 +76,14 @@ private enum ConfirmedPlaybackCheck {
     }
 
     final class Defaults: UserDefaults {
-        private var values: [String: Any] = [:]
+        private var values: [String: Data] = [:]
 
         override func object(forKey key: String) -> Any? { values[key] }
-        override func data(forKey key: String) -> Data? { values[key] as? Data }
-        override func set(_ value: Any?, forKey key: String) { values[key] = value }
+        override func data(forKey key: String) -> Data? { values[key] }
+        override func set(_ value: Any?, forKey key: String) {
+            guard value == nil || value is Data else { fatalError("Expected encoded playback settings") }
+            values[key] = value as? Data
+        }
     }
 
     @MainActor

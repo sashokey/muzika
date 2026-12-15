@@ -87,21 +87,17 @@ struct WaveHeightField {
             elevations[index] = coordinate.sine * cosine - coordinate.cosine * sine
         }
 
-        let elevations = elevations
-        surface.height.withUnsafeMutableBytes { heightBytes in
-            surface.lighting.withUnsafeMutableBytes { lightBytes in
-                Self.writeSurface(elevations, crest: crest, reflection: reflection, height: heightBytes, lighting: lightBytes)
-            }
-        }
+        Self.writeSurface(elevations, crest: crest, reflection: reflection,
+                          height: &surface.height, lighting: &surface.lighting)
         return surface
     }
 
     private static func writeSurface(
         _ elevations: [Double], crest: SIMD3<Double>, reflection: SIMD3<Double>,
-        height: UnsafeMutableRawBufferPointer, lighting: UnsafeMutableRawBufferPointer
+        height: inout Data, lighting: inout Data
     ) {
-        let heightPixels = height.bindMemory(to: UInt8.self)
-        let lightPixels = lighting.bindMemory(to: UInt8.self)
+        var heightPixels = height.mutableSpan
+        var lightPixels = lighting.mutableSpan
         for row in 0..<Self.height {
             let above = max(0, row - 1) * Self.width
             let below = min(Self.height - 1, row + 1) * Self.width

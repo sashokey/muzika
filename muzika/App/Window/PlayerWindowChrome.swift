@@ -102,7 +102,7 @@ final class PlayerWindowProbeView: NSView {
         super.viewDidMoveToWindow()
         NotificationCenter.default.removeObserver(self)
         layoutObservation = nil
-        guard let window else {
+        guard let window = unsafe window else {
             toolbar.restore()
             return
         }
@@ -146,7 +146,7 @@ final class PlayerWindowProbeView: NSView {
             guard let self else { return }
             self.updatingChrome = false
             guard let topPadding = self.topPadding else { return }
-            let toolbarInset = self.toolbar.hide(in: self.window)
+            let toolbarInset = self.toolbar.hide(in: unsafe self.window)
             if self.lastLibraryToolbarInset != toolbarInset {
                 self.lastLibraryToolbarInset = toolbarInset
                 self.reserveLibraryToolbar?(toolbarInset)
@@ -156,7 +156,7 @@ final class PlayerWindowProbeView: NSView {
                 self.lastTopPadding = padding
                 topPadding(padding)
             }
-            guard !self.didPrepareWindow, let window = self.window, !self.bounds.isEmpty else { return }
+            guard !self.didPrepareWindow, let window = unsafe self.window, !self.bounds.isEmpty else { return }
             let viewTop = self.convert(self.bounds, to: nil).maxY
             guard toolbarInset == nil || abs(viewTop - window.contentLayoutRect.maxY) <= 1 else { return }
             self.didPrepareWindow = self.prepared?() == true
@@ -164,7 +164,7 @@ final class PlayerWindowProbeView: NSView {
     }
 
     private var fullscreenPadding: CGFloat? {
-        guard let window, window.styleMask.contains(.fullScreen), let screen = window.screen else { return nil }
+        guard let window = unsafe window, window.styleMask.contains(.fullScreen), let screen = window.screen else { return nil }
         let content = bounds.isEmpty ? window.contentLayoutRect : convert(bounds, to: nil)
         let top = window.convertToScreen(content).maxY
         return PlayerFullscreenChrome.padding(

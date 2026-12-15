@@ -279,7 +279,7 @@ nonisolated enum LyricsTTMLParser {
         let reader = XMLReader()
         let parser = XMLParser(data: utf8XML(source))
         parser.shouldResolveExternalEntities = false
-        parser.delegate = reader
+        unsafe parser.delegate = reader
         guard parser.parse(), let root = reader.root, root.name == "tt",
               !Task.isCancelled else { return nil }
         let timing = Timing(root: root)

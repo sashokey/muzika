@@ -2,7 +2,7 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/../.." && pwd)"
-bash "$root/Scripts/check-swift.sh"
+bash "$root/Scripts/check-swift.sh" Architecture
 scratch="$(mktemp -d "${TMPDIR:-/tmp}/muzika-architecture.XXXXXXXX")"
 files=()
 while IFS= read -r -d "" file; do files+=("$file"); done < <(
@@ -11,9 +11,9 @@ while IFS= read -r -d "" file; do files+=("$file"); done < <(
 options=(-parse-as-library -target arm64-apple-macosx27.0
     -Xfrontend -disable-sandbox -module-cache-path "${MUZIKA_ARCHITECTURE_MODULE_CACHE:-$scratch/module-cache}")
 if [[ "${1:-}" == --typecheck ]]; then
-    xcrun swiftc -swift-version 6 -warnings-as-errors -typecheck "${options[@]}" "$root/Tests/Architecture/"*.swift "${files[@]}"
+    xcrun swiftc -swift-version 6 -warnings-as-errors -strict-concurrency=complete -strict-memory-safety -typecheck "${options[@]}" "$root/Tests/Architecture/"*.swift "${files[@]}"
 else
-    xcrun swiftc -swift-version 6 -warnings-as-errors -O -whole-module-optimization "${options[@]}" "$root/Tests/Architecture/"*.swift \
+    xcrun swiftc -swift-version 6 -warnings-as-errors -strict-concurrency=complete -strict-memory-safety -O -whole-module-optimization "${options[@]}" "$root/Tests/Architecture/"*.swift \
         "${files[@]}" -o "$scratch/ArchitectureCheck"
     "$scratch/ArchitectureCheck" "$scratch"
 fi

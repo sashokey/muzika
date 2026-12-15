@@ -15,6 +15,7 @@ private extension HistoryStore {
 @MainActor
 enum HistoryChecks {
     static func run(_ root: URL) async throws {
+        try checkReboundPayloads(root)
         try checkUnreadableLegacy(root)
         do {
             try checkLockedQuit(root)
@@ -71,13 +72,13 @@ enum HistoryChecks {
 
     private static func withExclusiveLock(on file: URL, perform: () throws -> Void) throws {
         var db: OpaquePointer?
-        defer { sqlite3_close(db) }
-        guard sqlite3_open(file.appendingPathExtension("sqlite").path, &db) == SQLITE_OK,
-              sqlite3_exec(db, "BEGIN EXCLUSIVE", nil, nil, nil) == SQLITE_OK else {
+        defer { unsafe sqlite3_close(db) }
+        guard unsafe sqlite3_open(file.appendingPathExtension("sqlite").path, &db) == SQLITE_OK,
+              unsafe sqlite3_exec(db, "BEGIN EXCLUSIVE", nil, nil, nil) == SQLITE_OK else {
             throw CocoaError(.fileLocking)
         }
         try perform()
-        guard sqlite3_exec(db, "COMMIT", nil, nil, nil) == SQLITE_OK else { throw CocoaError(.fileLocking) }
+        guard unsafe sqlite3_exec(db, "COMMIT", nil, nil, nil) == SQLITE_OK else { throw CocoaError(.fileLocking) }
     }
 
     private static func checkLockedQuit(_ root: URL) throws {
@@ -229,15 +230,15 @@ enum HistoryChecks {
         history.listened(track, seconds: 1)
         history.flush()
         var db: OpaquePointer?
-        defer { sqlite3_close(db) }
-        guard sqlite3_open(file.appendingPathExtension("sqlite").path, &db) == SQLITE_OK,
-              sqlite3_exec(db, "BEGIN EXCLUSIVE", nil, nil, nil) == SQLITE_OK else {
+        defer { unsafe sqlite3_close(db) }
+        guard unsafe sqlite3_open(file.appendingPathExtension("sqlite").path, &db) == SQLITE_OK,
+              unsafe sqlite3_exec(db, "BEGIN EXCLUSIVE", nil, nil, nil) == SQLITE_OK else {
             throw CocoaError(.fileLocking)
         }
         history.listened(track, seconds: 2)
         let save = Task.immediate { @MainActor in await history.finishForTermination() }
         try await Task.sleep(for: .milliseconds(30))
-        guard sqlite3_exec(db, "COMMIT", nil, nil, nil) == SQLITE_OK,
+        guard unsafe sqlite3_exec(db, "COMMIT", nil, nil, nil) == SQLITE_OK,
               case .committed = await save.value,
               !FileManager.default.fileExists(atPath: file.appendingPathExtension("pending").path),
               HistoryStore(file: file, defaults: MemoryDefaults()).events.map(\.seconds) == [3] else {
@@ -277,11 +278,11 @@ enum HistoryChecks {
         initial.listened(old, seconds: 3)
         initial.flush()
         var db: OpaquePointer?
-        guard sqlite3_open(file.appendingPathExtension("sqlite").path, &db) == SQLITE_OK else {
+        guard unsafe sqlite3_open(file.appendingPathExtension("sqlite").path, &db) == SQLITE_OK else {
             throw CocoaError(.fileReadUnknown)
         }
-        defer { sqlite3_close(db) }
-        ArchitectureCheck.require(sqlite3_exec(db, "BEGIN EXCLUSIVE", nil, nil, nil) == SQLITE_OK,
+        defer { unsafe sqlite3_close(db) }
+        ArchitectureCheck.require(unsafe sqlite3_exec(db, "BEGIN EXCLUSIVE", nil, nil, nil) == SQLITE_OK,
                                   "Failed to lock the test history")
         let start = ContinuousClock.now
         let history = HistoryStore(file: file, defaults: MemoryDefaults())
@@ -292,7 +293,7 @@ enum HistoryChecks {
         ArchitectureCheck.require(background.events.map(\.seconds) == [4], "The lock should still be held")
         history.started(new)
         history.listened(new, seconds: 1)
-        ArchitectureCheck.require(sqlite3_exec(db, "COMMIT", nil, nil, nil) == SQLITE_OK,
+        ArchitectureCheck.require(unsafe sqlite3_exec(db, "COMMIT", nil, nil, nil) == SQLITE_OK,
                                   "Failed to unlock the test history")
         history.listened(new, seconds: 1)
         history.flush()
@@ -314,6 +315,19 @@ enum HistoryChecks {
         ArchitectureCheck.require(recovered.events.map(\.seconds) == [3, 3, 5] &&
                                   background.events.first?.id == initial.events.first?.id,
                                   "Restoring in the background lost plays or duplicated the pending event")
+    }
+
+    private static func checkReboundPayloads(_ root: URL) throws {
+        let path = root.appending(path: "bindings.json")
+        let journal = HistoryJournal(file: path)
+        let events = ["🎶", String(repeating: "λ", count: 8192), "end"].enumerated().map { index, title in
+            ListeningEvent(trackID: String(index), timestamp: Date(timeIntervalSince1970: Double(index)),
+                           title: title, artist: "artist", seconds: Double(index + 1), started: true)
+        }
+        guard case .committed = journal.flush(events, canWrite: true),
+              case let .ready(restored) = HistoryJournal(file: path).restore(), restored == events else {
+            throw Failure("Rebinding a statement changed earlier payloads")
+        }
     }
 
     private static func checkUnreadableLegacy(_ root: URL) throws {

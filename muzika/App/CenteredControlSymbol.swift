@@ -46,10 +46,11 @@ struct CenteredControlSymbol: View {
 
         let width = Int(ceil(symbol.size.width * rasterScale))
         let height = Int(ceil(symbol.size.height * rasterScale))
-        guard width > 0, height > 0,
-              let bitmap = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+        guard width > 0, height > 0, width <= Int.max / 4 / height,
+              let bitmap = unsafe CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
                                      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
-              let pixels = bitmap.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
+              let data = unsafe bitmap.data else { return nil }
+        let pixels = unsafe Span(_unsafeStart: data.assumingMemoryBound(to: UInt8.self), count: bitmap.bytesPerRow * height)
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = NSGraphicsContext(cgContext: bitmap, flipped: false)
         bitmap.scaleBy(x: rasterScale, y: rasterScale)

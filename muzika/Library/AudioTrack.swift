@@ -174,8 +174,8 @@ nonisolated struct LibrarySource: Identifiable, Codable, Hashable, Sendable {
         }
         guard let lease = scoped ?? SecurityScopeLease(url: url) else { return nil }
         url = lease.canonicalURL
-        if liveReference == nil, let reference = CFURLCreateFileReferenceURL(nil, url as CFURL, nil) {
-            liveReference = reference.takeRetainedValue() as NSURL
+        if liveReference == nil, let reference = unsafe CFURLCreateFileReferenceURL(nil, url as CFURL, nil) {
+            liveReference = unsafe reference.takeRetainedValue() as NSURL
         }
         if stale, let renewed = lease.bookmark() { bookmark = renewed }
         return lease
@@ -242,14 +242,14 @@ nonisolated struct MusicLibraryAccess: Sendable {
     }
 
     private static func accountHome() -> URL? {
-        var record = passwd()
+        var record = unsafe passwd()
         var result: UnsafeMutablePointer<passwd>?
         let suggestedSize = sysconf(_SC_GETPW_R_SIZE_MAX)
         var buffer = [CChar](repeating: 0, count: max(suggestedSize, 4_096))
         return buffer.withUnsafeMutableBufferPointer { bytes in
-            guard getpwuid_r(getuid(), &record, bytes.baseAddress, bytes.count, &result) == 0,
-                  let home = result?.pointee.pw_dir else { return nil }
-            return URL(filePath: String(cString: home), directoryHint: .isDirectory)
+            guard unsafe getpwuid_r(getuid(), &record, bytes.baseAddress, bytes.count, &result) == 0,
+                  unsafe result != nil, let home = unsafe record.pw_dir else { return nil }
+            return unsafe URL(filePath: String(cString: home), directoryHint: .isDirectory)
         }
     }
 
@@ -279,10 +279,10 @@ nonisolated extension URL {
 
     func needsDownload(status: URLUbiquitousItemDownloadingStatus?) -> Bool {
         if status == .notDownloaded { return true }
-        return withUnsafeFileSystemRepresentation { path in
-            guard let path else { return false }
+        return unsafe withUnsafeFileSystemRepresentation { path in
+            guard let path = unsafe path else { return false }
             var info = stat()
-            return stat(path, &info) == 0 && info.st_flags & UInt32(SF_DATALESS) != 0
+            return unsafe stat(path, &info) == 0 && info.st_flags & UInt32(SF_DATALESS) != 0
         }
     }
 

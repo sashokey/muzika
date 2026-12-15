@@ -4,7 +4,7 @@ import Darwin
 import Foundation
 
 @MainActor
-final class LibrarySourceWatcher {
+@safe final class LibrarySourceWatcher {
     private nonisolated final class Callback: Sendable {
         let notify: @MainActor @Sendable () -> Void
 
@@ -44,12 +44,12 @@ final class LibrarySourceWatcher {
             }
         }
         let currentPaths = scoped.keys.sorted()
-        guard currentPaths != paths || (stream == nil && directoryWatches.isEmpty) else { return }
+        guard currentPaths != paths || ((unsafe stream == nil) && directoryWatches.isEmpty) else { return }
         stop()
         paths = currentPaths
         guard !paths.isEmpty else { return }
-        if let started = Self.startStream(paths: paths, on: queue, notifying: filesystemCallback) {
-            stream = started
+        if let started = unsafe Self.startStream(paths: paths, on: queue, notifying: filesystemCallback) {
+            unsafe stream = started
             leases = Array(scoped.values)
         } else {
             directoryWatches = scoped.compactMap { path, lease in
@@ -64,40 +64,41 @@ final class LibrarySourceWatcher {
         let flags = FSEventStreamCreateFlags(kFSEventStreamCreateFlagWatchRoot |
                                                kFSEventStreamCreateFlagFileEvents |
                                                kFSEventStreamCreateFlagIgnoreSelf)
-        var context = FSEventStreamContext(
+        var context = unsafe FSEventStreamContext(
             version: 0,
             info: Unmanaged.passUnretained(handler).toOpaque(),
             retain: { info in
-                guard let info else { return nil }
-                _ = Unmanaged<Callback>.fromOpaque(info).retain()
-                return info
+                guard let info = unsafe info else { return nil }
+                _ = unsafe Unmanaged<Callback>.fromOpaque(info).retain()
+                return unsafe info
             },
             release: { info in
-                if let info { Unmanaged<Callback>.fromOpaque(info).release() }
+                if let info = unsafe info { unsafe Unmanaged<Callback>.fromOpaque(info).release() }
             },
             copyDescription: nil
         )
         let callback: FSEventStreamCallback = { _, info, count, _, _, _ in
-            guard let info, count > 0 else { return }
-            let callback = Unmanaged<Callback>.fromOpaque(info).takeUnretainedValue()
+            guard let info = unsafe info, count > 0 else { return }
+            let callback = unsafe Unmanaged<Callback>.fromOpaque(info).takeUnretainedValue()
             Task { @MainActor in callback.notify() }
         }
-        guard let result = FSEventStreamCreate(
+        defer { withExtendedLifetime(handler) {} }
+        guard let result = unsafe FSEventStreamCreate(
             nil, callback, &context, paths as CFArray, FSEventStreamEventId(kFSEventStreamEventIdSinceNow), 0.35, flags
         ) else { return nil }
-        FSEventStreamSetDispatchQueue(result, queue)
-        guard FSEventStreamStart(result) else {
-            FSEventStreamInvalidate(result)
-            FSEventStreamRelease(result)
+        unsafe FSEventStreamSetDispatchQueue(result, queue)
+        guard unsafe FSEventStreamStart(result) else {
+            unsafe FSEventStreamInvalidate(result)
+            unsafe FSEventStreamRelease(result)
             return nil
         }
-        return result
+        return unsafe result
     }
 
     private nonisolated static func watchDirectory(
         at path: String, holding lease: SecurityScopeLease, on queue: DispatchQueue, notifying handler: Callback
     ) -> DispatchSourceFileSystemObject? {
-        let descriptor = open(path, O_EVTONLY | O_CLOEXEC)
+        let descriptor = unsafe open(path, O_EVTONLY | O_CLOEXEC)
         guard descriptor >= 0 else { return nil }
         let watch = DispatchSource.makeFileSystemObjectSource(
             fileDescriptor: descriptor, eventMask: [.write, .delete, .rename, .revoke], queue: queue
@@ -114,11 +115,11 @@ final class LibrarySourceWatcher {
     }
 
     private func stop() {
-        if let stream {
-            FSEventStreamStop(stream)
-            FSEventStreamInvalidate(stream)
-            FSEventStreamRelease(stream)
-            self.stream = nil
+        if let stream = unsafe stream {
+            unsafe FSEventStreamStop(stream)
+            unsafe FSEventStreamInvalidate(stream)
+            unsafe FSEventStreamRelease(stream)
+            unsafe self.stream = nil
         }
         for watch in directoryWatches { watch.cancel() }
         directoryWatches.removeAll()

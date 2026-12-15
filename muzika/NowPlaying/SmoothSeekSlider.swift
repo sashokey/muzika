@@ -158,7 +158,9 @@ final class NativeSeekSlider: NSSlider {
 
     override func setAccessibilityValue(_ accessibilityValue: Any?) {
         synchronizeInteraction()
-        super.setAccessibilityValue(accessibilityValue)
+        if let value = accessibilityValue as? NSNumber { super.setAccessibilityValue(value) }
+        else if let value = accessibilityValue as? String { super.setAccessibilityValue(value) }
+        else if accessibilityValue == nil { super.setAccessibilityValue(nil) }
     }
 
     override func accessibilityPerformIncrement() -> Bool {
@@ -176,7 +178,7 @@ final class NativeSeekSlider: NSSlider {
     }
 
     private func synchronizeDisplay() {
-        let shouldRun = window != nil && !tracking && configuration?.playing == true &&
+        let shouldRun = (unsafe window) != nil && !tracking && configuration?.playing == true &&
             configuration?.isVisible == true && configuration?.reduceMotion == false
         if shouldRun, display == nil {
             let link = displayLink(target: self, selector: #selector(redrawPosition))
@@ -254,7 +256,7 @@ private final class FractionalSeekCell: NSSliderCell {
     private var positionForDrawing: Double { playbackDrawingValue ?? doubleValue }
 
     override func knobRect(flipped: Bool) -> NSRect {
-        guard let view = controlView else { return super.knobRect(flipped: flipped) }
+        guard let view = unsafe controlView else { return super.knobRect(flipped: flipped) }
         return knobRect(at: positionForDrawing, in: view)
     }
 
@@ -274,7 +276,7 @@ private final class FractionalSeekCell: NSSliderCell {
         let newThumb = knobRect(at: position, in: view)
         let togglesFill = (previous > minValue) != (position > minValue)
         let changesTerminal = (previous == maxValue) != (position == maxValue)
-        let scale = view.window?.backingScaleFactor ?? 1
+        let scale = (unsafe view.window)?.backingScaleFactor ?? 1
         guard togglesFill || changesTerminal || abs(newThumb.midX - oldThumb.midX) * scale >= 1 else { return nil }
 
         playbackDrawingValue = position
@@ -288,12 +290,12 @@ private final class FractionalSeekCell: NSSliderCell {
     }
 
     override func barRect(flipped: Bool) -> NSRect {
-        guard let view = controlView else { return super.barRect(flipped: flipped) }
+        guard let view = unsafe controlView else { return super.barRect(flipped: flipped) }
         return NSRect(x: view.bounds.minX, y: view.bounds.midY - 3, width: view.bounds.width, height: 6)
     }
 
     override func drawBar(inside rect: NSRect, flipped: Bool) {
-        guard let view = controlView else { return }
+        guard let view = unsafe controlView else { return }
         let bar = barRect(flipped: flipped)
         NSColor.white.withAlphaComponent(0.24).setFill()
         NSBezierPath(roundedRect: bar, xRadius: 3, yRadius: 3).fill()
@@ -302,7 +304,7 @@ private final class FractionalSeekCell: NSSliderCell {
         let length = rtl ? bar.maxX - center : center - bar.minX
         guard positionForDrawing > minValue, length > 0 else { return }
         let filled = NSRect(x: rtl ? center : bar.minX, y: bar.minY, width: length, height: bar.height)
-        let tint = view.window?.isKeyWindow == true ? NSColor.controlAccentColor : NSColor.white.withAlphaComponent(0.45)
+        let tint = (unsafe view.window)?.isKeyWindow == true ? NSColor.controlAccentColor : NSColor.white.withAlphaComponent(0.45)
         tint.setFill()
         NSBezierPath(roundedRect: filled, xRadius: 3, yRadius: 3).fill()
     }

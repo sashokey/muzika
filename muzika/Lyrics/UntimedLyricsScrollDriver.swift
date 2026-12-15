@@ -68,7 +68,7 @@ struct UntimedLyricsScrollDriver: NSViewRepresentable {
         }
 
         private func connect() {
-            let next = window == nil ? nil : enclosingScrollView
+            let next = (unsafe window) == nil ? nil : enclosingScrollView
             guard next !== scroll else { return }
             stop()
             guard let next else { return }

@@ -136,7 +136,7 @@ private struct LibraryPages<Settings: View>: View {
             } else {
                 page(snapshot)
                     .id(route)
-                    .transition(.asymmetric(insertion: .opacity, removal: .identity))
+                    .transition(.asymmetric(insertion: unsafe .opacity, removal: .identity))
             }
         }
         .animation(pageEntryAnimation(reduceMotion: reduceMotion), value: route)

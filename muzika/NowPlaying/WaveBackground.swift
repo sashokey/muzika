@@ -133,7 +133,7 @@ private final class WaveMetalView: MTKView, MTKViewDelegate {
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         super.viewWillMove(toWindow: newWindow)
-        NotificationCenter.default.removeObserver(self, name: NSWindow.didChangeOcclusionStateNotification, object: window)
+        NotificationCenter.default.removeObserver(self, name: NSWindow.didChangeOcclusionStateNotification, object: unsafe window)
         setPaused(true)
         _ = presentation.update(active: false, size: .zero)
         showFallback()
@@ -141,7 +141,7 @@ private final class WaveMetalView: MTKView, MTKViewDelegate {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if let window {
+        if let window = unsafe window {
             NotificationCenter.default.addObserver(
                 self, selector: #selector(windowVisibilityChanged(_:)),
                 name: NSWindow.didChangeOcclusionStateNotification, object: window
@@ -201,7 +201,7 @@ private final class WaveMetalView: MTKView, MTKViewDelegate {
 
     private func updatePresentation() {
         let size = WaveScene.drawableSize(for: convertToBacking(bounds).size)
-        let visible = window?.occlusionState.contains(.visible) == true && size != .zero
+        let visible = (unsafe window)?.occlusionState.contains(.visible) == true && size != .zero
         let active = activity == .playing && visible
         let clearsFrame = !visible || activity == .inactive || size != presentation.size
         let fadesFrame = activity == .paused && !clearsFrame && presentation.hasFrame

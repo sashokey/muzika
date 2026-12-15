@@ -20,9 +20,42 @@ final class SourcePolicy: SyntaxVisitor {
     }
 
     func check(_ source: String) throws {
-        guard ["unchecked", "unsafe", "preconcurrency", "diagnose", "!"].contains(where: source.contains) else { return }
+        guard ["unchecked", "unsafe", "preconcurrency", "diagnose", "!", "Any", "safe"].contains(where: source.contains) else { return }
         walk(Parser.parse(source: source))
         if let violation { throw violation }
+    }
+
+    override func visit(_ token: TokenSyntax) -> SyntaxVisitorContinueKind {
+        if token.text == "Any", token.tokenKind == .keyword(.Any), !isFrameworkSignature(token) {
+            violation = Violation(path, "Narrow Any at the framework boundary")
+        }
+        return .visitChildren
+    }
+
+    private func isFrameworkSignature(_ token: TokenSyntax) -> Bool {
+        var ancestor = token.parent
+        while let node = ancestor {
+            if node.is(CodeBlockSyntax.self) { return false }
+            if let signature = node.as(FunctionSignatureSyntax.self),
+               let method = signature.parent?.as(FunctionDeclSyntax.self),
+               method.modifiers.contains(where: { $0.name.text == "override" }),
+               let type = method.parent?.parent?.parent?.parent?.as(ClassDeclSyntax.self) {
+                switch (path, type.name.text, method.name.text) {
+                case ("muzika/Lyrics/TimedLyricsScrollView.swift", "LyricsCanvas", "accessibilityChildren"),
+                     ("muzika/Lyrics/TimedLyricsScrollView.swift", "LyricsAccessibilityRow", "accessibilityValue"),
+                     ("muzika/NowPlaying/SmoothSeekSlider.swift", "NativeSeekSlider", "accessibilityValue"),
+                     ("muzika/NowPlaying/SmoothSeekSlider.swift", "NativeSeekSlider", "setAccessibilityValue"):
+                    return true
+                case ("Tests/Architecture/ArchitectureCheck.swift", "MemoryDefaults", _),
+                     ("Tests/Playback/ConfirmedPlaybackCheck.swift", "Defaults", _),
+                     ("Tests/Performance/PerformanceProbe.swift", "BenchmarkDefaults", _):
+                    return method.name.text == "object" || method.name.text == "set"
+                default: return false
+                }
+            }
+            ancestor = node.parent
+        }
+        return false
     }
 
     override func visit(_ node: UnresolvedAsExprSyntax) -> SyntaxVisitorContinueKind {
@@ -42,6 +75,13 @@ final class SourcePolicy: SyntaxVisitor {
     override func visit(_ node: AttributeSyntax) -> SyntaxVisitorContinueKind {
         let name = node.attributeName.trimmedDescription
         switch name {
+        case "safe":
+            let type = node.parent?.parent?.as(ClassDeclSyntax.self)
+            let ownedStorage = (path == "muzika/Playback/FrequencySpectrum.swift" && type?.name.text == "SpectrumFFT")
+                || (path == "muzika/Library/LibrarySourceWatcher.swift" && type?.name.text == "LibrarySourceWatcher")
+            if !ownedStorage || type?.parent?.parent?.parent?.is(SourceFileSyntax.self) != true {
+                violation = Violation(path, "Unreviewed @safe declaration")
+            }
         case "unchecked":
             violation = Violation(path, "Unapproved @unchecked conformance")
         case "preconcurrency":
@@ -66,9 +106,12 @@ final class SourcePolicy: SyntaxVisitor {
 }
 
 enum BuildPolicy {
-    static let required = ["SWIFT_VERSION": "6.0", "SWIFT_TREAT_WARNINGS_AS_ERRORS": "YES"]
+    static let required = ["SWIFT_VERSION": "6.0", "SWIFT_TREAT_WARNINGS_AS_ERRORS": "YES",
+                           "SWIFT_STRICT_MEMORY_SAFETY": "YES", "SWIFT_STRICT_CONCURRENCY": "complete"]
     static let forbiddenFlags = ["-suppress-warnings", "-no-warnings-as-errors", "-Wwarning",
-                                 "-language-mode", "-strict-concurrency", "-swift-version"]
+                                 "-language-mode", "-strict-concurrency", "-swift-version",
+                                 "-strict-memory-safety", "-disable-strict-memory-safety", "-Ounchecked",
+                                 "-suppress-remarks", "-disable-diagnostic", "-diagnostic-style=ignore"]
 
     static func checkSettings(_ settings: [String: String], path: String, requireAll: Bool = false) throws {
         if requireAll {
@@ -84,7 +127,8 @@ enum BuildPolicy {
             switch key {
             case "SWIFT_SUPPRESS_WARNINGS" where value != "NO",
                  "SWIFT_WARNINGS_AS_WARNINGS_GROUPS" where !value.isEmpty,
-                 "OTHER_SWIFT_FLAGS" where forbiddenFlags.contains(where: value.contains):
+                 "ADDITIONAL_SWIFT_DRIVER_FLAGS" where !value.isEmpty,
+                 "OTHER_SWIFT_FLAGS" where value.contains("@") || forbiddenFlags.contains(where: value.contains):
                 throw Violation(path, "Disallowed \(setting) = \(value)")
             default: break
             }
@@ -94,9 +138,8 @@ enum BuildPolicy {
     static func checkProject(_ root: URL) throws {
         let path = "muzika.xcodeproj/project.pbxproj"
         let data = try Data(contentsOf: root.appending(path: path))
-        let plist = try PropertyListSerialization.propertyList(from: data, format: nil)
-        guard let project = plist as? [String: Any],
-              let objects = project["objects"] as? [String: [String: Any]],
+        guard let project = try unsafe PropertyListSerialization.propertyList(from: data, format: nil) as? NSDictionary,
+              let objects = project["objects"] as? [String: NSDictionary],
               let rootID = project["rootObject"] as? String,
               let list = objects[rootID]?["buildConfigurationList"] as? String,
               let configs = objects[list]?["buildConfigurations"] as? [String], !configs.isEmpty else {
@@ -106,10 +149,10 @@ enum BuildPolicy {
             throw Violation(path, "Missing project build settings")
         }
         for (id, object) in objects where object["isa"] as? String == "XCBuildConfiguration" {
-            guard let settings = object["buildSettings"] as? [String: Any] else {
+            guard let settings = object["buildSettings"] as? [String: String] else {
                 throw Violation(path, "Invalid build settings")
             }
-            try checkSettings(settings.mapValues { String(describing: $0) }, path: path, requireAll: configs.contains(id))
+            try checkSettings(settings, path: path, requireAll: configs.contains(id))
         }
     }
 
@@ -132,11 +175,11 @@ enum BuildPolicy {
                     throw Violation(path, "Run Python with -Werror and no warning overrides")
                 }
             }
-            let remaining = line.replacing(/\bswiftc\b["']?\s+-swift-version\s+6\s+-warnings-as-errors(?=\s|$)/, with: "")
+            let remaining = line.replacing(/\bswiftc\b["']?\s+-swift-version\s+6\s+-warnings-as-errors\s+-strict-concurrency=complete\s+-strict-memory-safety(?=\s|$)/, with: "")
             if remaining.contains(/\bswiftc\b/) {
-                throw Violation(path, "Each swiftc invocation must begin with -swift-version 6 -warnings-as-errors")
+                throw Violation(path, "Each swiftc invocation requires Swift 6, fatal warnings, complete concurrency and strict memory safety")
             }
-            if forbiddenFlags.contains(where: remaining.contains) {
+            if forbiddenFlags.contains(where: remaining.contains) || (line.contains("swiftc") && line.contains(/\s@[^\s]+/)) {
                 throw Violation(path, "Swift compiler settings overridden")
             }
         }
@@ -147,9 +190,11 @@ func checkFiles(in directory: URL, root: URL) throws {
     let entries = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
     for file in entries {
         if file.hasDirectoryPath {
-            if directory != root || ["muzika", "Tests", "Scripts"].contains(file.lastPathComponent) {
-                try checkFiles(in: file, root: root)
+            if [".git", ".build", ".superpowers"].contains(file.lastPathComponent) { continue }
+            if try file.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == true {
+                throw Violation(file.lastPathComponent, "Cannot verify a linked source directory")
             }
+            try checkFiles(in: file, root: root)
             continue
         }
         let path = String(file.path.dropFirst(root.path.count + 1))
@@ -164,7 +209,8 @@ func checkFiles(in directory: URL, root: URL) throws {
 
 func check(_ root: URL) throws {
     try BuildPolicy.checkProject(root)
-    try BuildPolicy.checkSettings(ProcessInfo.processInfo.environment, path: "Xcode")
+    let settings = ProcessInfo.processInfo.environment
+    try BuildPolicy.checkSettings(settings, path: "Xcode", requireAll: settings["TARGET_NAME"] != nil)
     for folder in ["muzika", "Tests", "Scripts"] {
         guard FileManager.default.fileExists(atPath: root.appending(path: folder).path) else {
             throw Violation(folder, "Missing source directory")
@@ -173,8 +219,56 @@ func check(_ root: URL) throws {
     try checkFiles(in: root, root: root)
 }
 
+private func frameworkParameter(file: String, location: String, parameter: String) throws -> Bool {
+    guard let match = location.firstMatch(of: /\.swift:(\d+):\d+\s-/),
+          let line = Int(match.1), line > 0 else { return false }
+    let source = try String(contentsOfFile: file, encoding: .utf8).components(separatedBy: "\n")
+    guard source.indices.contains(line - 1) else { return false }
+    let declaration = source[line - 1].trimmingCharacters(in: .whitespaces)
+    if file.hasSuffix("/muzika/App/Window/MainWindow.swift") || file.hasSuffix("/muzika/NowPlaying/PlayerControls.swift") {
+        return parameter.contains(#"(parameter "token""#) && declaration == "}.map { token -> @MainActor () -> Void in"
+            && source.indices.contains(line) && source[line].trimmingCharacters(in: .whitespaces) == "{ NSEvent.removeMonitor(token) }"
+    }
+    if file.hasSuffix("/muzika/NowPlaying/SmoothSeekSlider.swift") {
+        return declaration.hasPrefix("override func setAccessibilityValue(_ accessibilityValue: Any?)")
+    }
+    let defaults = ["/Tests/Architecture/ArchitectureCheck.swift", "/Tests/Performance/PerformanceProbe.swift",
+                    "/Tests/Playback/ConfirmedPlaybackCheck.swift"]
+    return defaults.contains(where: file.hasSuffix) && declaration.hasPrefix("override func set(_ value: Any?, forKey ")
+}
+
+func checkTypes(_ files: [String]) throws {
+    var pending = Set(files)
+    var current = ""
+    var parameterList = ""
+    var observedBindings = false
+    while let line = readLine() {
+        if line.hasPrefix("(source_file ") {
+            current = String(line.dropFirst(14).dropLast())
+            pending.remove(current)
+            parameterList = ""
+        } else if line.contains("(parameter_list ") {
+            parameterList = line
+        } else if line.contains("(parameter "), line.contains(/interface_type="[^"]*\bAny\b/),
+                  try !frameworkParameter(file: current, location: parameterList, parameter: line) {
+            throw Violation(current, "Narrow closure parameter of type Any")
+        } else if line.contains("(pattern_named ") {
+            observedBindings = true
+            if line.contains(/type="[^"]*\bAny\b/) {
+                throw Violation(current, "Binding erases its type to Any. Narrow the value immediately. \(line.trimmingCharacters(in: .whitespaces))")
+            }
+        }
+    }
+    if let missing = pending.sorted().first { throw Violation(missing, "Missing Swift type information") }
+    if !observedBindings { throw Violation(current, "Missing Swift bindings") }
+}
+
 do {
-    try check(URL(filePath: CommandLine.arguments[1], directoryHint: .isDirectory))
+    if CommandLine.arguments[1] == "--types" {
+        try checkTypes(Array(CommandLine.arguments.dropFirst(2)))
+    } else {
+        try check(URL(filePath: CommandLine.arguments[1], directoryHint: .isDirectory))
+    }
 } catch {
     FileHandle.standardError.write(Data("\(error)\n".utf8))
     exit(1)

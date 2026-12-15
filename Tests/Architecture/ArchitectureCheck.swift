@@ -640,15 +640,37 @@ enum ArchitectureCheck {
 }
 
 final class MemoryDefaults: UserDefaults {
-    private var values: [String: Any] = [:]
+    private enum Value {
+        case data(Data)
+        case string(String)
+        case number(NSNumber)
+        case date(Date)
+    }
+
+    private var values: [String: Value] = [:]
     private(set) var writes: [String: Int] = [:]
 
-    override func object(forKey defaultName: String) -> Any? { values[defaultName] }
-    override func data(forKey defaultName: String) -> Data? { values[defaultName] as? Data }
-    override func bool(forKey defaultName: String) -> Bool { values[defaultName] as? Bool ?? false }
-    override func string(forKey defaultName: String) -> String? { values[defaultName] as? String }
+    override func object(forKey defaultName: String) -> Any? {
+        switch values[defaultName] {
+        case let .data(data): data
+        case let .string(string): string
+        case let .number(number): number
+        case let .date(date): date
+        case nil: nil
+        }
+    }
+    override func data(forKey defaultName: String) -> Data? { object(forKey: defaultName) as? Data }
+    override func bool(forKey defaultName: String) -> Bool { object(forKey: defaultName) as? Bool ?? false }
+    override func string(forKey defaultName: String) -> String? { object(forKey: defaultName) as? String }
     override func set(_ value: Any?, forKey defaultName: String) {
-        values[defaultName] = value
+        switch value {
+        case let data as Data: values[defaultName] = .data(data)
+        case let string as String: values[defaultName] = .string(string)
+        case let number as NSNumber: values[defaultName] = .number(number)
+        case let date as Date: values[defaultName] = .date(date)
+        case nil: values[defaultName] = nil
+        default: fatalError("Unsupported defaults value for \(defaultName)")
+        }
         writes[defaultName, default: 0] += 1
     }
 }

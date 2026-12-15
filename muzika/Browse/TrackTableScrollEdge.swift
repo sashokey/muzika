@@ -37,7 +37,7 @@ private struct TrackTableRowSizing: NSViewRepresentable {
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            if window == nil {
+            if unsafe window == nil {
                 releaseScroll()
             }
             else { Task { @MainActor [weak self] in self?.synchronizeTable() } }
@@ -46,7 +46,7 @@ private struct TrackTableRowSizing: NSViewRepresentable {
         override func viewDidMoveToSuperview() {
             super.viewDidMoveToSuperview()
             releaseScroll()
-            if !isDismantled, superview != nil { needsLayout = true }
+            if !isDismantled, unsafe superview != nil { needsLayout = true }
         }
 
         override func layout() {
@@ -60,17 +60,17 @@ private struct TrackTableRowSizing: NSViewRepresentable {
         }
 
         func synchronizeTable() {
-            guard !isDismantled, let window, !bounds.isEmpty else {
+            guard !isDismantled, let window = unsafe window, !bounds.isEmpty else {
                 releaseScroll()
                 return
             }
-            if scroll?.window !== window {
+            if unsafe scroll?.window !== window {
                 releaseScroll()
                 let region = convert(bounds, to: nil)
-                var ancestor = superview
+                var ancestor = unsafe superview
                 while let view = ancestor, scroll == nil {
                     scroll = findScroll(in: view, region: region)
-                    ancestor = view.superview
+                    ancestor = unsafe view.superview
                 }
             }
             guard let table = scroll?.documentView as? NSTableView else {
@@ -96,8 +96,8 @@ private struct TrackTableRowSizing: NSViewRepresentable {
             rowSizingTask = Task { @MainActor [weak self, weak table] in
                 guard !Task.isCancelled, let self else { return }
                 self.rowSizingTask = nil
-                guard let table, let window = self.window, !self.bounds.isEmpty,
-                      self.scroll?.window === window, self.scroll?.documentView === table else { return }
+                guard let table, let window = unsafe self.window, !self.bounds.isEmpty,
+                      unsafe self.scroll?.window === window, self.scroll?.documentView === table else { return }
                 if self.useUniformRows { self.fixRowHeight(in: table) }
                 else { self.restoreRowSizing(in: table) }
             }

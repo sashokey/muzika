@@ -17,7 +17,7 @@ final class GroupGridHover {
 
     func update(at point: NSPoint, index: Int, above view: NSView, presentation: BrowseGroupPresentation,
                 playbackOnly: Bool, appearance: GroupGridAppearance, build: (Int, CGRect, Bool?) -> GroupGridCard) {
-        guard let viewport = view.superview else { return }
+        guard let viewport = unsafe view.superview else { return }
         let frame = view.frame
         let buttonHovered: Bool?
         if playbackOnly {
@@ -72,7 +72,7 @@ final class GroupGridHover {
         var content = card.frame
         content.size.height -= presentation.dividerHeight
         let frame = content.insetBy(dx: -outset.width, dy: -outset.height)
-        if let fadingBackdrop, fadingBackdrop.superview === viewport, fadingBackdrop.frame == frame {
+        if let fadingBackdrop, unsafe fadingBackdrop.superview === viewport, fadingBackdrop.frame == frame {
             fadeRemoval?.cancel()
             self.fadingBackdrop = hoverBackdrop
             hoverBackdrop = fadingBackdrop
@@ -165,7 +165,7 @@ private final class GroupGridInteractionHost: NSHostingView<GroupGridCard> {
         if restrictsHitToPlayButton {
             let artwork = CGRect(x: bounds.minX, y: isFlipped ? bounds.minY : bounds.maxY - bounds.width,
                                  width: bounds.width, height: bounds.width)
-            guard ArtworkPlaybackLayout.grid.containsButton(at: convert(point, from: superview), in: artwork) else {
+            guard ArtworkPlaybackLayout.grid.containsButton(at: convert(point, from: unsafe superview), in: artwork) else {
                 return nil
             }
         }

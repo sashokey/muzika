@@ -134,7 +134,7 @@ enum MetadataChecks {
             let file = directory.appending(path: name)
             var data = Data()
             for value: UInt32 in [0x2e736e64, 24, 1600, encoding, 8000, 1] {
-                withUnsafeBytes(of: value.bigEndian) { data.append(contentsOf: $0) }
+                for shift in [24, 16, 8, 0] { data.append(UInt8(truncatingIfNeeded: value >> shift)) }
             }
             data.append(Data(count: 1600))
             try data.write(to: file)

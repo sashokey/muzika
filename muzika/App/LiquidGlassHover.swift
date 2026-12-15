@@ -110,7 +110,7 @@ private struct LiquidGlassHover<Outline: InsettableShape>: ViewModifier {
 
     private var appearance: AnyTransition {
         if reduceMotion { return .identity }
-        if selectionTint { return .opacity }
+        if selectionTint { return unsafe .opacity }
         return .modifier(active: GlassHoverReveal(progress: 0), identity: GlassHoverReveal(progress: 1))
     }
 }

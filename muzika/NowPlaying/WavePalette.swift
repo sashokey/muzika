@@ -24,9 +24,9 @@ struct WavePalette: Equatable, Sendable {
     }
 
     fileprivate static func extract(_ data: Data) -> Self {
-        let options: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
+        let options: [CFString: NSNumber] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: NSNumber(value: true),
+            kCGImageSourceCreateThumbnailWithTransform: NSNumber(value: true),
             kCGImageSourceThumbnailMaxPixelSize: 32
         ]
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
@@ -34,14 +34,15 @@ struct WavePalette: Equatable, Sendable {
               let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) else { return .defaultPalette }
 
         let rowBytes = image.width * 4
-        guard let context = CGContext(
+        guard let context = unsafe CGContext(
             data: nil, width: image.width, height: image.height, bitsPerComponent: 8,
             bytesPerRow: rowBytes, space: colorSpace,
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
-        ), let data = context.data else { return .defaultPalette }
+        ), let data = unsafe context.data else { return .defaultPalette }
 
         context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
-        let pixels = data.assumingMemoryBound(to: UInt8.self)
+        defer { withExtendedLifetime(context) {} }
+        let pixels = unsafe Span(_unsafeStart: data.assumingMemoryBound(to: UInt8.self), count: rowBytes * image.height)
         var bins = [ColorBin](repeating: ColorBin(), count: 12)
         var neutral = ColorBin()
         for offset in stride(from: 0, to: rowBytes * image.height, by: 4) {

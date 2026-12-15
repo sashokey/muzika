@@ -240,11 +240,7 @@ func trackCount(_ count: Int) -> String {
 
 func timeLabel(_ seconds: Double) -> String {
     guard seconds.isFinite, seconds >= 0, seconds < Double(Int.max) else { return "—" }
-    let seconds = Int(seconds.rounded(.down))
-    if seconds >= 3600 {
-        return String(format: "%d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60)
-    }
-    return String(format: "%d:%02d", seconds / 60, seconds % 60)
+    return elapsedLabel(Int(seconds.rounded(.down)))
 }
 
 struct OfflineTrackFilters: Equatable {

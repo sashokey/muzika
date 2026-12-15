@@ -157,7 +157,7 @@ final class TimedLyricsScrollView: NSScrollView {
         let notifications = NotificationCenter.default
         let occlusionChanged = NSWindow.didChangeOcclusionStateNotification
         notifications.removeObserver(self, name: occlusionChanged, object: nil)
-        if let window {
+        if let window = unsafe window {
             notifications.addObserver(self, selector: #selector(updateClocks), name: occlusionChanged, object: window)
         } else {
             if let motion { finishMotion(id: motion.id) }
@@ -208,7 +208,7 @@ final class TimedLyricsScrollView: NSScrollView {
     }
 
     private func updateDeviceScale() {
-        let next = window?.backingScaleFactor ?? 1
+        let next = (unsafe window)?.backingScaleFactor ?? 1
         guard next != deviceScale else { return }
         deviceScale = next
         clearLayers()
@@ -423,7 +423,7 @@ final class TimedLyricsScrollView: NSScrollView {
                 }
                 center(animated: previous != nil && !configuration.reduceMotion, staggerFrom: staggerFrom)
             }
-            if let gapExit, !configuration.reduceMotion, window != nil {
+            if let gapExit, !configuration.reduceMotion, unsafe window != nil {
                 animateGapExit(before: gapExit.row, offsetChange: contentView.bounds.minY - gapExit.oldOffset,
                                extent: geometry.gapExtent)
             }
@@ -530,7 +530,7 @@ final class TimedLyricsScrollView: NSScrollView {
         defer { CATransaction.commit() }
         stopMotion(keepingPosition: true)
         let start = contentView.bounds.minY
-        guard animated, window != nil, abs(start - end) >= 0.5, abs(start - end) <= contentSize.height else {
+        guard animated, unsafe window != nil, abs(start - end) >= 0.5, abs(start - end) <= contentSize.height else {
             scroll(to: end)
             return
         }
@@ -644,7 +644,7 @@ final class TimedLyricsScrollView: NSScrollView {
 
     @objc private func updateClocks() {
         let visible = configuration?.visible == true && !isHiddenOrHasHiddenAncestor &&
-            window?.occlusionState.contains(.visible) == true
+            (unsafe window)?.occlusionState.contains(.visible) == true
         let wantsTicker = visible && (configuration?.playing == true || manualUntil != nil)
         if wantsTicker, ticker == nil {
             let timer = Timer(timeInterval: 1.0 / 30, target: self, selector: #selector(tick), userInfo: nil, repeats: true)
@@ -721,7 +721,7 @@ final class TimedLyricsScrollView: NSScrollView {
         return true
     }
 
-    fileprivate func accessibilityItems() -> [Any] {
+    fileprivate func accessibilityItems() -> [LyricsAccessibilityRow] {
         guard let configuration else { return [] }
         if accessibilityRows == nil {
             accessibilityRows = configuration.document.lines.enumerated().map { index, line in
@@ -737,7 +737,7 @@ final class TimedLyricsScrollView: NSScrollView {
                 return item
             }
         }
-        var items: [Any] = accessibilityRows ?? []
+        var items = accessibilityRows ?? []
         if let gapIndex {
             if accessibilityCountdown == nil {
                 let gap = LyricsAccessibilityRow(owner: self, row: nil)
@@ -752,7 +752,7 @@ final class TimedLyricsScrollView: NSScrollView {
     }
 
     fileprivate func accessibilityFrame(row index: Int?) -> CGRect {
-        guard let geometry, let typography = measuredTypography, let window else { return .zero }
+        guard let geometry, let typography = measuredTypography, let window = unsafe window else { return .zero }
         let x = (canvas.bounds.width - typography.containerWidth) / 2 + typography.horizontalInset
         let frame: CGRect
         if let index, blockHeights.indices.contains(index), let row = configuration?.document.lines[index] {
