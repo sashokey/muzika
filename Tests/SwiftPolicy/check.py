@@ -1,0 +1,173 @@
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+import warnings
+
+
+ROOT = Path(__file__).resolve().parents[2]
+CHECK = Path(sys.argv.pop(1)).resolve()
+PROJECT = "muzika.xcodeproj/project.pbxproj"
+SPECTRUM = "muzika/Playback/FrequencySpectrum.swift"
+RUNNERS = ("Architecture", "Lyrics", "Performance", "Playback")
+
+
+class SwiftPolicyTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        for directory in ("Tests", "Scripts", "muzika", "muzika.xcodeproj"):
+            shutil.copytree(ROOT / directory, self.root / directory)
+        shutil.copy(ROOT / "Version.xcconfig", self.root)
+
+    def verify(self, rejected=None, **settings):
+        result = subprocess.run([CHECK, self.root], capture_output=True, text=True,
+                                env={**os.environ, **settings})
+        if rejected is None:
+            self.assertEqual(result.returncode, 0, result.stderr)
+        else:
+            self.assertNotEqual(result.returncode, 0, rejected)
+            self.assertIn(rejected, result.stderr)
+
+    def replace(self, path, old, new):
+        original = (ROOT / path).read_text()
+        self.assertIn(old, original)
+        (self.root / path).write_text(original.replace(old, new, 1))
+
+    def test_runners_reject_before_compiling(self):
+        path = "Tests/Unapproved.swift"
+        (self.root / path).write_text("nonisolated(unsafe) var counter = 0")
+        for suite, arguments in (("Lyrics", ["--build-only"]), ("Architecture", ["--typecheck"]),
+                                 ("Playback", ["--build-only"]), ("Performance", [str(self.root / "report")])):
+            runner = self.root / "Tests" / suite / "run.sh"
+            result = subprocess.run(["bash", runner, *arguments], capture_output=True, text=True,
+                                    env={**os.environ, "MUZIKA_PERFORMANCE_BUILD_ONLY": "1"})
+            self.assertNotEqual(result.returncode, 0, suite)
+            self.assertIn(path, result.stderr, suite)
+
+    def test_baseline_and_harmless_text(self):
+        self.verify()
+        (self.root / "Tests/Text.swift").write_text(
+            'let example = #"@unchecked Sendable nonisolated(unsafe) @preconcurrency"#\n'
+            '/* outer /* @preconcurrency */ @unchecked Sendable */\n')
+        self.verify()
+
+    def test_unittest_treats_warnings_as_errors(self):
+        with self.assertRaises(RuntimeWarning):
+            warnings.warn("policy probe", RuntimeWarning)
+
+    def test_python_warning_stops_each_runner(self):
+        probe = ('import warnings\nwarnings.warn("runner probe", RuntimeWarning)\n'
+                 'raise SystemExit("continued after warning")\n')
+        (self.root / "Tests/SwiftPolicy/check.py").write_text(probe)
+        self.replace("Tests/Playback/run.sh", "import wave\n", "import wave\n" + probe)
+        for path, option in (("Scripts/check-swift.sh", "--test"), ("Tests/Playback/run.sh", "--fixtures")):
+            with self.subTest(path=path):
+                result = subprocess.run(["bash", self.root / path, option], capture_output=True, text=True,
+                                        env={**os.environ, "PYTHONWARNINGS": "default", "TMPDIR": str(self.root)})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("RuntimeWarning: runner probe", result.stderr)
+                self.assertIn("Traceback", result.stderr)
+                self.assertNotIn("continued after warning", result.stderr)
+
+    def test_python_invocations_require_strict_warnings(self):
+        for path in ("Scripts/check-swift.sh", "Tests/Playback/run.sh"):
+            for invocation in ("python3", "python3 -Wdefault", "python3 -Werror -Wignore"):
+                with self.subTest(path=path, invocation=invocation):
+                    self.replace(path, "python3 -Werror", invocation)
+                    self.verify(path)
+            shutil.copy(ROOT / path, self.root / path)
+
+    def test_same_count_different_declaration(self):
+        self.replace(SPECTRUM, "class SpectrumMailbox:", "class DifferentMailbox:")
+        self.verify(SPECTRUM)
+
+    def test_same_count_different_file(self):
+        (self.root / SPECTRUM).rename(self.root / "Tests/Moved.swift")
+        self.verify("Tests/Moved.swift")
+
+    def test_duplicate_and_nested_declarations(self):
+        for declaration in ("final class SpectrumMailbox: @unchecked Sendable {}",
+                            "enum Other { final class SpectrumMailbox: @unchecked Sendable {} }"):
+            with self.subTest(declaration=declaration):
+                (self.root / SPECTRUM).write_text((ROOT / SPECTRUM).read_text() + declaration)
+                self.verify(SPECTRUM)
+
+    def test_nested_class_cannot_replace_top_level_exception(self):
+        (self.root / SPECTRUM).write_text("enum Other { final class SpectrumMailbox: @unchecked Sendable {} }")
+        self.verify(SPECTRUM)
+
+    def test_application_and_test_exceptions(self):
+        for directory in ("muzika", "Tests"):
+            path = directory + "/Extra.swift"
+            for source in ("@preconcurrency import AVFAudio",
+                           "extension Extra: @preconcurrency Equatable {}",
+                           "nonisolated /* gap */ ( unsafe ) var shared = 0",
+                           "struct Extra: @unchecked\n Swift.Sendable {}",
+                           "extension Extra: @unchecked /* gap */ Sendable {}",
+                           "@diagnose(DeprecatedDeclaration, as: ignored) func f() {}",
+                           "@diagnose(DeprecatedDeclaration, as: warning) func f() {}"):
+                with self.subTest(path=path, source=source):
+                    (self.root / path).write_text(source)
+                    self.verify(path)
+            (self.root / path).unlink()
+
+    def test_project_settings(self):
+        for before, after in (("SWIFT_VERSION = 6.0;", "SWIFT_VERSION = 5.0;"),
+                              ("SWIFT_VERSION = 6.0;", ""),
+                              ("SWIFT_TREAT_WARNINGS_AS_ERRORS = YES;", ""),
+                              ("SWIFT_TREAT_WARNINGS_AS_ERRORS = YES;", "SWIFT_TREAT_WARNINGS_AS_ERRORS = NO;"),
+                              ("PRODUCT_NAME =", "SWIFT_SUPPRESS_WARNINGS = YES; PRODUCT_NAME ="),
+                              ("PRODUCT_NAME =", 'OTHER_SWIFT_FLAGS = "-suppress-warnings"; PRODUCT_NAME =')):
+            with self.subTest(after=after):
+                self.replace(PROJECT, before, after)
+                self.verify(PROJECT)
+
+    def test_effective_build_settings(self):
+        for key, value in (("SWIFT_VERSION", "5.0"), ("SWIFT_TREAT_WARNINGS_AS_ERRORS", "NO"),
+                           ("SWIFT_SUPPRESS_WARNINGS", "YES"), ("OTHER_SWIFT_FLAGS", "-no-warnings-as-errors"),
+                           ("SWIFT_WARNINGS_AS_WARNINGS_GROUPS", "DeprecatedDeclaration")):
+            with self.subTest(key=key):
+                self.verify(key, **{key: value})
+
+    def test_configuration_override(self):
+        (self.root / "Version.xcconfig").write_text("SWIFT_SUPPRESS_WARNINGS[sdk=macosx*] = YES\n")
+        self.verify("Version.xcconfig")
+
+    def test_compiler_invocations(self):
+        for suite in RUNNERS:
+            path = f"Tests/{suite}/run.sh"
+            for flag in ("-swift-version 5 -warnings-as-errors", "-swift-version 6", "-warnings-as-errors",
+                         "-swift-version 6 -warnings-as-errors -suppress-warnings",
+                         "-swift-version 6 -warnings-as-errors -no-warnings-as-errors",
+                         "-swift-version 6 -warnings-as-errors -Wwarning DeprecatedDeclaration",
+                         "-swift-version 6 -warnings-as-errors -swift-version 5"):
+                with self.subTest(suite=suite, flag=flag):
+                    self.replace(path, "-swift-version 6 -warnings-as-errors", flag)
+                    self.verify(path)
+            shutil.copy(ROOT / path, self.root / path)
+
+    def test_extra_invocation_does_not_inherit_other_commands_flags(self):
+        path = "Tests/Architecture/run.sh"
+        for compiler in ("xcrun swiftc", "/usr/bin/swiftc", '"$toolchain/bin/swiftc"', "true;swiftc"):
+            with self.subTest(compiler=compiler):
+                source = (ROOT / path).read_text()
+                (self.root / path).write_text(source + f"\n{compiler} -typecheck Other.swift\n")
+                self.verify(path)
+
+    def test_only_real_diagnostic_demotions_are_rejected(self):
+        (self.root / "Tests/Strict.swift").write_text(
+            '@diagnose(DeprecatedDeclaration, as: error, reason: "warning") func f() {}')
+        self.verify()
+
+    def test_unreadable_source_tree_is_an_error(self):
+        (self.root / "Tests").rename(self.root / "MissingTests")
+        self.verify("Tests")
+
+
+if __name__ == "__main__":
+    unittest.main(warnings="error")

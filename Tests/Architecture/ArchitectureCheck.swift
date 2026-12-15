@@ -639,7 +639,7 @@ enum ArchitectureCheck {
     }
 }
 
-final class MemoryDefaults: UserDefaults, @unchecked Sendable {
+final class MemoryDefaults: UserDefaults {
     private var values: [String: Any] = [:]
     private(set) var writes: [String: Int] = [:]
 

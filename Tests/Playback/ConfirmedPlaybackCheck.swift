@@ -75,7 +75,7 @@ private enum ConfirmedPlaybackCheck {
         var errorDescription: String? { message }
     }
 
-    final class Defaults: UserDefaults, @unchecked Sendable {
+    final class Defaults: UserDefaults {
         private var values: [String: Any] = [:]
 
         override func object(forKey key: String) -> Any? { values[key] }

@@ -13,6 +13,7 @@ case "$mode" in
         ;;
 esac
 
+bash "$root/Scripts/check-swift.sh"
 scratch="$(mktemp -d "${TMPDIR:-/tmp}/muzika-playback.XXXXXXXX")"
 scratch="$(cd "$scratch" && pwd -P)"
 if [[ "$mode" == --fixtures ]]; then
@@ -22,7 +23,7 @@ if [[ "$mode" == --fixtures ]]; then
     mkdir -p "$formats"
     cp "$fixtures/Full.flac" "$fixtures/Excerpt.flac" "$scratch"
     cp "$fixtures/High-rate.flac" "$formats"
-    python3 - "$formats/Stereo.wav" <<'PY'
+    python3 -Werror - "$formats/Stereo.wav" <<'PY'
 import sys
 import wave
 
@@ -52,8 +53,8 @@ files=()
 while IFS= read -r -d "" file; do files+=("$file"); done < <(
     find "$root/muzika" -name '*.swift' ! -name MuzikaApp.swift -print0
 )
-xcrun swiftc -O -whole-module-optimization -parse-as-library -D MUZIKA_PLAYBACK_TESTS \
-    -swift-version 6 -target arm64-apple-macosx27.0 \
+xcrun swiftc -swift-version 6 -warnings-as-errors -O -whole-module-optimization -parse-as-library -D MUZIKA_PLAYBACK_TESTS \
+    -target arm64-apple-macosx27.0 \
     -Xfrontend -disable-sandbox -module-cache-path "${MUZIKA_PLAYBACK_MODULE_CACHE:-$scratch/module-cache}" \
     "$root/Tests/Playback/ConfirmedPlaybackCheck.swift" "${files[@]}" -o "$app/Contents/MacOS/ConfirmedPlaybackCheck"
 codesign --sign - "$app"

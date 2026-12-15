@@ -10,7 +10,7 @@ import QuartzCore
 import SwiftUI
 import Synchronization
 
-final class BenchmarkDefaults: UserDefaults, @unchecked Sendable {
+final class BenchmarkDefaults: UserDefaults {
     override func object(forKey defaultName: String) -> Any? { nil }
     override func data(forKey defaultName: String) -> Data? { nil }
     override func set(_ value: Any?, forKey defaultName: String) {}

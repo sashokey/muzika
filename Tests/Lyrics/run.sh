@@ -6,9 +6,10 @@ if [[ "$#" -gt 1 || ( "$#" == 1 && "$1" != --build-only ) ]]; then
     printf 'Usage: bash Tests/Lyrics/run.sh [--build-only]\n' >&2
     exit 2
 fi
+bash "$root/Scripts/check-swift.sh"
 scratch="$(mktemp -d "${TMPDIR:-/tmp}/muzika-lyrics.XXXXXXXX")"
 app="$root/muzika/Lyrics"
-xcrun swiftc -O -parse-as-library -swift-version 6 -target arm64-apple-macosx27.0 \
+xcrun swiftc -swift-version 6 -warnings-as-errors -O -parse-as-library -target arm64-apple-macosx27.0 \
     -Xfrontend -disable-sandbox -module-cache-path "${MUZIKA_LYRICS_MODULE_CACHE:-$scratch/module-cache}" \
     "$root/Tests/Lyrics/InstrumentalTransitionCheck.swift" \
     "$app"/{LyricsParser,LyricsTTMLParser,LyricsLoader}.swift \
