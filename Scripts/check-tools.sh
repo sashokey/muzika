@@ -47,7 +47,10 @@ printf '[mypy]\n' > "$1/mypy.ini"
     --xml-report "$1/report" \
     --strict --disallow-any-expr --disallow-any-explicit --disallow-any-decorated --disallow-any-unimported \
     --disallow-any-generics --disallow-subclassing-any --warn-unreachable --strict-equality-for-none \
-    --strict-bytes --no-incremental --enable-error-code ignore-without-code --enable-error-code unused-awaitable \
+    --strict-bytes --no-incremental --warn-unused-configs --disallow-redefinition \
+    --enable-error-code explicit-override --enable-error-code mutable-override --enable-error-code redundant-self \
+    --enable-error-code unimported-reveal --enable-error-code exhaustive-match \
+    --enable-error-code ignore-without-code --enable-error-code unused-awaitable \
     --enable-error-code possibly-undefined --enable-error-code redundant-expr --enable-error-code truthy-bool \
     --enable-error-code truthy-iterable --enable-error-code deprecated "${modules[@]}"
 "${tools}/bin/python3.15" -Werror -I Scripts/check_types.py "$1/report" "${modules[@]}"

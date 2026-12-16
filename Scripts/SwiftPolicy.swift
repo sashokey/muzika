@@ -212,18 +212,20 @@ enum BuildPolicy {
     }
 
     static func checkTools(_ commands: String, path: String) throws {
-        let options = ["--xml-report", "--strict", "--disallow-any-expr", "--disallow-any-explicit", "--disallow-any-decorated",
+        let options = ["--strict", "--disallow-any-expr", "--disallow-any-explicit", "--disallow-any-decorated",
                        "--disallow-any-unimported", "--disallow-any-generics", "--disallow-subclassing-any",
-                       "--warn-unreachable", "--strict-equality-for-none", "--strict-bytes", "--no-incremental"]
+                       "--warn-unreachable", "--strict-equality-for-none", "--strict-bytes", "--no-incremental",
+                       "--warn-unused-configs", "--disallow-redefinition"]
+        let codes = ["explicit-override", "mutable-override", "redundant-self", "unimported-reveal", "exhaustive-match",
+                     "ignore-without-code", "unused-awaitable", "possibly-undefined", "redundant-expr", "truthy-bool",
+                     "truthy-iterable", "deprecated"]
         let calls = commands.split(whereSeparator: \.isNewline).filter { $0.contains("-m mypy --config-file") }
         guard calls.count == 1, let invocation = calls.first else { throw Violation(path, "Missing mypy check") }
         let arguments = invocation.split(whereSeparator: \.isWhitespace).map(String.init)
-        for option in options where !arguments.contains(option) {
-            throw Violation(path, "Missing mypy option \(option)")
-        }
-        let allowed = Set(options + ["--config-file", "--enable-error-code"])
-        guard !arguments.contains(where: { $0.hasPrefix("--") && !allowed.contains($0) }),
-              arguments.last == #""${modules[@]}""#,
+        let prefix = [#""${tools}/bin/python3.15""#, "-Werror", "-I", "-m", "mypy", "--config-file", #""$1/mypy.ini""#]
+        let required = prefix + ["--xml-report", #""$1/report""#] + options
+        let diagnostics = codes.flatMap { ["--enable-error-code", $0] }
+        guard arguments == required + diagnostics + [#""${modules[@]}""#],
               commands.contains(#""${tools}/bin/shellcheck" --norc --enable=all --severity=style "${scripts[@]}""#),
               commands.contains("-I Scripts/check_types.py "),
               commands.contains("bash -n "), commands.contains("--require-hashes") else {

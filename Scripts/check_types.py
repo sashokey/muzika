@@ -1,6 +1,9 @@
 import ast
+from io import BytesIO
 from pathlib import Path
+import re
 import sys
+import tokenize
 import xml.etree.ElementTree as ET
 
 
@@ -13,26 +16,31 @@ def validate_boundary(path: Path, dynamic: set[int], value: ast.expr | None, ann
 
 
 def check_module(path: Path, report: Path) -> None:
-    tree = ast.parse(path.read_bytes(), filename=str(path))
+    data = path.read_bytes()
+    for token in tokenize.tokenize(BytesIO(data).readline):
+        if token.type == tokenize.COMMENT and re.match(r"#\s*(type:\s*ignore|mypy:)", token.string):
+            raise ValueError(f"{path}:{token.start[0]}: inline type-checking override")
+    tree = ast.parse(data, filename=str(path))
     module = ET.parse(report).getroot()
     if module.get("name") != str(path):
         raise ValueError(f"{path}: mismatched type report")
     dynamic = {int(line.attrib["number"]) for line in module.iter("line") if line.get("precision") == "any"}
-    typing_modules = {"typing", "typing_extensions"}
-    bypasses = {"cast", "no_type_check", "no_type_check_decorator"}
+    modules = {"typing", "typing_extensions", "warnings"}
+    bypasses = {"cast", "no_type_check", "no_type_check_decorator", "filterwarnings", "simplefilter", "resetwarnings"}
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
-            typing_modules.update(item.asname or item.name for item in node.names if item.name in typing_modules)
-        elif isinstance(node, ast.ImportFrom) and node.module in typing_modules:
+            modules.update(item.asname or item.name for item in node.names if item.name in modules)
+        elif isinstance(node, ast.ImportFrom) and node.module in modules:
             if any(item.name in bypasses or item.name == "*" for item in node.names):
                 raise ValueError(f"{path}:{node.lineno}: unchecked typing import")
         elif isinstance(node, ast.Attribute) and node.attr in bypasses:
-            if isinstance(node.value, ast.Name) and node.value.id in typing_modules:
+            if isinstance(node.value, ast.Name) and node.value.id in modules:
                 raise ValueError(f"{path}:{node.lineno}: unchecked typing directive")
-        elif isinstance(node, ast.Assign):
-            validate_boundary(path, dynamic, node.value, None)
-        elif isinstance(node, ast.AnnAssign):
-            validate_boundary(path, dynamic, node.value, node.annotation)
+        elif isinstance(node, (ast.Assign, ast.AnnAssign)):
+            if isinstance(node.value, ast.Name) and node.value.id in modules:
+                raise ValueError(f"{path}:{node.lineno}: rebinding a check module")
+            annotation = node.annotation if isinstance(node, ast.AnnAssign) else None
+            validate_boundary(path, dynamic, node.value, annotation)
         elif isinstance(node, ast.arguments):
             positional = node.posonlyargs + node.args
             offset = len(positional) - len(node.defaults)

@@ -4,6 +4,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from typing import override
 import unittest
 import warnings
 
@@ -16,6 +17,7 @@ RUNNERS = ("Architecture", "Lyrics", "Performance", "Playback")
 
 
 class SwiftPolicyTests(unittest.TestCase):
+    @override
     def setUp(self) -> None:
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -126,11 +128,44 @@ class SwiftPolicyTests(unittest.TestCase):
 
         self.assertEqual(result.stdout, "", "Checks must leave stdout available for build paths")
 
+    def test_optional_mypy_diagnostics(self) -> None:
+        source = ("from typing import Self\n"
+                  "class Base:\n    field: float = 1.0\n    def run(self) -> None: pass\n"
+                  "class Child(Base):\n    field: int = 0\n    def run(self) -> None: pass\n"
+                  "    def copy(self: Self) -> Self: return self\n"
+                  "def choose(value: bool) -> None:\n    match value:\n        case True: pass\n"
+                  "reveal_type(Child)\n")
+        result = self.run_tool_probe(source)
+        self.assertNotEqual(result.returncode, 0)
+        for code in ("explicit-override", "mutable-override", "redundant-self", "exhaustive-match", "unimported-reveal"):
+            self.assertIn(f"[{code}]", result.stderr)
+
+    def run_tool_probe(self, source: str) -> subprocess.CompletedProcess[str]:
+        (self.root / "Scripts/Probe.py").write_text(source)
+        with tempfile.TemporaryDirectory() as scratch:
+            return subprocess.run(["bash", self.root / "Scripts/check-tools.sh", scratch], capture_output=True, text=True)
+
+    def test_direct_script_bypasses(self) -> None:
+        for source in ('#' + ' mypy: ignore-errors\nvalue: int = "wrong"\n',
+                       'value: int = "wrong"  #' + ' type: ignore[assignment]\n',
+                       'import warnings as w\nw.simplefilter("ignore")\n',
+                       'import typing\nmodule = typing\nvalue = module.cast(int, "wrong")\n'):
+            with self.subTest(source=source):
+                result = self.run_tool_probe(source)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Probe.py", result.stderr)
+
     def test_weakened_tools(self) -> None:
         path = "Scripts/check-tools.sh"
         self.assertTrue((ROOT / path).is_file(), "Missing tool checks")
         for flag in ("--xml-report", "--strict", "--disallow-any-expr", "--disallow-any-explicit",
-                     "--disallow-any-unimported", "--disallow-any-decorated"):
+                     "--disallow-any-unimported", "--disallow-any-decorated",
+                     "--enable-error-code ignore-without-code", "--enable-error-code unused-awaitable",
+                     "--enable-error-code possibly-undefined", "--enable-error-code redundant-expr",
+                     "--enable-error-code truthy-bool", "--enable-error-code truthy-iterable",
+                     "--enable-error-code explicit-override", "--enable-error-code mutable-override",
+                     "--enable-error-code redundant-self", "--enable-error-code unimported-reveal",
+                     "--enable-error-code exhaustive-match", "--enable-error-code deprecated"):
             with self.subTest(flag=flag):
                 self.replace(path, flag + " ", "")
                 self.verify(path)
