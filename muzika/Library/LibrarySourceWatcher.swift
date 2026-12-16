@@ -16,9 +16,9 @@ import Foundation
     private let filesystemCallback: Callback
     private let queue = DispatchQueue(label: "muzika.filesystem-events", qos: .utility)
     private let center = NSWorkspace.shared.notificationCenter
-    private var observations: [NSObjectProtocol] = []
+    private var observations: [any NSObjectProtocol] = []
     private var stream: FSEventStreamRef?
-    private var directoryWatches: [DispatchSourceFileSystemObject] = []
+    private var directoryWatches: [any DispatchSourceFileSystemObject] = []
     private var paths: [String] = []
     private var leases: [SecurityScopeLease] = []
 
@@ -97,7 +97,7 @@ import Foundation
 
     private nonisolated static func watchDirectory(
         at path: String, holding lease: SecurityScopeLease, on queue: DispatchQueue, notifying handler: Callback
-    ) -> DispatchSourceFileSystemObject? {
+    ) -> (any DispatchSourceFileSystemObject)? {
         let descriptor = unsafe open(path, O_EVTONLY | O_CLOEXEC)
         guard descriptor >= 0 else { return nil }
         let watch = DispatchSource.makeFileSystemObjectSource(

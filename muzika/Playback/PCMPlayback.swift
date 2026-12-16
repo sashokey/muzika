@@ -62,7 +62,7 @@ final class PCMPlayback: PlaybackTransport {
     var onTransition: ((UUID) -> Void)?
     var onAdvance: ((UUID, Double) -> Void)?
     var onEnd: (() -> Void)?
-    var onError: ((UUID, Error) -> Void)?
+    var onError: ((UUID, any Error) -> Void)?
 
     init(mode: PlaybackMode = .realtime, spatial: Bool = false, primesSuccessor: Bool = true) throws {
         self.mode = mode
@@ -391,7 +391,7 @@ final class PCMPlayback: PlaybackTransport {
             segments.append(segment)
         }
         pendingRead = Task { [weak self, segment] in
-            let result: Result<PCMChunk?, Error>
+            let result: Result<PCMChunk?, any Error>
             do {
                 let stream: PCMStream
                 if let decoder = segment.decoder {
@@ -422,7 +422,7 @@ final class PCMPlayback: PlaybackTransport {
         try PCMStream(url: url, position: position)
     }
 
-    private func receive(_ result: Result<PCMChunk?, Error>, for segment: Segment) {
+    private func receive(_ result: Result<PCMChunk?, any Error>, for segment: Segment) {
         pendingRead = nil
         guard segments.last === segment else { return }
         switch result {

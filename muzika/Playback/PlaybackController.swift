@@ -506,7 +506,7 @@ final class PlaybackController {
         notifyNowPlaying()
     }
 
-    private func report(_ error: Error, id: UUID) {
+    private func report(_ error: any Error, id: UUID) {
         guard let entry = queue.first(where: { $0.id == id }) else { return }
         playbackError = String(localized: "Couldn't play \(entry.track.title). \(error.localizedDescription)")
     }

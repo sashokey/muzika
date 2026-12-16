@@ -466,7 +466,7 @@ enum CatalogChecks {
         let scans = LibraryScanCoordinator()
         let source = LibrarySource(url: f.directory)
         var files: [AudioTrack.ID: IndexedAudioFile] = [:]
-        func save(_ catalog: [AudioTrack.ID: IndexedAudioFile]) -> Task<Result<UUID, Error>, Never> {
+        func save(_ catalog: [AudioTrack.ID: IndexedAudioFile]) -> Task<Result<UUID, any Error>, Never> {
             writer.enqueue(.init(sources: [source], files: catalog, completedAt: nil, issues: [], sidecars: nil),
                            change: .catalog)
         }

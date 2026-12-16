@@ -359,11 +359,36 @@ class SwiftPolicyTests(unittest.TestCase):
     def test_direct_memory_flags(self) -> None:
         for suite in RUNNERS:
             path = f"Tests/{suite}/run.sh"
-            for flag in ("-strict-memory-safety", "-strict-concurrency=complete"):
+            for flag in ("-strict-memory-safety", "-strict-concurrency=complete", "-require-explicit-sendable",
+                         "-warn-implicit-overrides", "-enable-upcoming-feature ExistentialAny",
+                         "-enforce-exclusivity=checked"):
                 with self.subTest(suite=suite, flag=flag):
                     self.replace(path, flag, "")
                     self.verify(path)
             shutil.copy(ROOT / path, self.root / path)
+
+    def test_required_safety_settings(self) -> None:
+        for key, value in (("SWIFT_ENFORCE_EXCLUSIVE_ACCESS", "off"), ("SWIFT_DISABLE_SAFETY_CHECKS", "YES"),
+                           ("SWIFT_UPCOMING_FEATURE_EXISTENTIAL_ANY", "MIGRATE"),
+                           ("SWIFT_OPTIMIZATION_LEVEL", "-Ounchecked"), ("OTHER_SWIFT_FLAGS", "")):
+            with self.subTest(key=key):
+                self.verify(key, **{key: value})
+
+    def test_runner_cannot_append_unsafe_flags(self) -> None:
+        path = "Tests/Lyrics/run.sh"
+        for flag in ("-enforce-exclusivity=none", "-remove-runtime-asserts", "-disable-availability-checking",
+                     "-disable-upcoming-feature ExistentialAny", "-assert-config Unchecked"):
+            with self.subTest(flag=flag):
+                self.replace(path, "-parse-as-library", "-parse-as-library " + flag)
+                self.verify(path)
+
+    def test_standalone_existential(self) -> None:
+        path = "Tests/Lyrics/Probe.swift"
+        (self.root / path).write_text("protocol P {}\nfunc consume(_ value: P) {}")
+        result = subprocess.run(["bash", self.root / "Scripts/check-swift.sh", "Lyrics"], capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Probe.swift", result.stderr)
+        self.assertIn("ExistentialAny", result.stderr)
 
     def test_project_settings(self) -> None:
         for before, after in (("SWIFT_VERSION = 6.0;", "SWIFT_VERSION = 5.0;"),

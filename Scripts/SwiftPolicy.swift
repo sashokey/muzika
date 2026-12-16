@@ -18,7 +18,7 @@ final class SourcePolicy: SyntaxVisitor {
 
     private static let storageDigests = [
         "muzika/Playback/FrequencySpectrum.swift": "3c806c8d72777de702e741e49d7df671fa2aa5c0886d217abaa9f7cfb0ebb24b",
-        "muzika/Library/LibrarySourceWatcher.swift": "72baee6e3636065831b63289dae61e77a0bf45cf7bf29aa3fbaab42b489167d8"
+        "muzika/Library/LibrarySourceWatcher.swift": "ce6a9c00b419a2a9a75328e9d68a53c364bddd5f1ff7eb7c7785a4675d2f127b"
     ]
 
     init(path: String) {
@@ -154,11 +154,17 @@ final class SourcePolicy: SyntaxVisitor {
 
 enum BuildPolicy {
     static let required = ["SWIFT_VERSION": "6.0", "SWIFT_TREAT_WARNINGS_AS_ERRORS": "YES",
-                           "SWIFT_STRICT_MEMORY_SAFETY": "YES", "SWIFT_STRICT_CONCURRENCY": "complete"]
+                           "SWIFT_STRICT_MEMORY_SAFETY": "YES", "SWIFT_STRICT_CONCURRENCY": "complete",
+                           "SWIFT_ENFORCE_EXCLUSIVE_ACCESS": "on", "SWIFT_DISABLE_SAFETY_CHECKS": "NO",
+                           "SWIFT_UPCOMING_FEATURE_EXISTENTIAL_ANY": "YES",
+                           "OTHER_SWIFT_FLAGS": "-require-explicit-sendable -warn-implicit-overrides"]
     static let forbiddenFlags = ["-suppress-warnings", "-no-warnings-as-errors", "-Wwarning",
                                  "-language-mode", "-strict-concurrency", "-swift-version",
                                  "-strict-memory-safety", "-disable-strict-memory-safety", "-Ounchecked",
-                                 "-suppress-remarks", "-disable-diagnostic", "-diagnostic-style=ignore"]
+                                 "-suppress-remarks", "-disable-diagnostic", "-diagnostic-style=ignore",
+                                 "-enforce-exclusivity", "-remove-runtime-asserts", "-disable-availability-checking",
+                                 "-disable-upcoming-feature", "-enable-upcoming-feature", "-assert-config",
+                                 "-disable-dynamic-actor-isolation", "-disable-actor-data-race-checks"]
 
     static func checkSettings(_ settings: [String: String], path: String, requireAll: Bool = false) throws {
         if requireAll {
@@ -175,7 +181,7 @@ enum BuildPolicy {
             case "SWIFT_SUPPRESS_WARNINGS" where value != "NO",
                  "SWIFT_WARNINGS_AS_WARNINGS_GROUPS" where !value.isEmpty,
                  "ADDITIONAL_SWIFT_DRIVER_FLAGS" where !value.isEmpty,
-                 "OTHER_SWIFT_FLAGS" where value.contains("@") || forbiddenFlags.contains(where: value.contains):
+                 "SWIFT_OPTIMIZATION_LEVEL" where value.contains("-Ounchecked"):
                 throw Violation(path, "Disallowed \(setting) = \(value)")
             default: break
             }
@@ -254,7 +260,7 @@ enum BuildPolicy {
                     throw Violation(path, "Run Python with -Werror and no warning overrides")
                 }
             }
-            let remaining = line.replacing(/\bswiftc\b["']?\s+-swift-version\s+6\s+-warnings-as-errors\s+-strict-concurrency=complete\s+-strict-memory-safety(?=\s|$)/, with: "")
+            let remaining = line.replacing(/\bswiftc\b["']?\s+-swift-version\s+6\s+-warnings-as-errors\s+-strict-concurrency=complete\s+-strict-memory-safety\s+-require-explicit-sendable\s+-warn-implicit-overrides\s+-enforce-exclusivity=checked\s+-enable-upcoming-feature\s+ExistentialAny(?=\s|$)/, with: "")
             if remaining.contains(/\bswiftc\b/) {
                 throw Violation(path, "Each swiftc invocation requires Swift 6, fatal warnings, complete concurrency and strict memory safety")
             }

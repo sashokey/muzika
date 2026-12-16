@@ -29,7 +29,7 @@ protocol PlaybackTransport: AnyObject {
     var onTransition: ((UUID) -> Void)? { get set }
     var onAdvance: ((UUID, Double) -> Void)? { get set }
     var onEnd: (() -> Void)? { get set }
-    var onError: ((UUID, Error) -> Void)? { get set }
+    var onError: ((UUID, any Error) -> Void)? { get set }
 
     func begin(_ source: PlaybackSource, position: Double, play: Bool)
     func play()

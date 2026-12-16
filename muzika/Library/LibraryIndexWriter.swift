@@ -29,7 +29,7 @@ final class LibraryIndexWriter {
 
     let url: URL
     private var restoredRevision: UUID?
-    private var lastWrite: Task<Result<UUID, Error>, Never>?
+    private var lastWrite: Task<Result<UUID, any Error>, Never>?
     private let outstanding = DispatchGroup()
 
     init(url: URL) {
@@ -40,7 +40,7 @@ final class LibraryIndexWriter {
         restoredRevision = revision
     }
 
-    func enqueue(_ contents: Contents, change: Change) -> Task<Result<UUID, Error>, Never> {
+    func enqueue(_ contents: Contents, change: Change) -> Task<Result<UUID, any Error>, Never> {
         let previous = lastWrite
         outstanding.enter()
         let write = Task.detached(priority: .utility) { [outstanding, url, restoredRevision] in

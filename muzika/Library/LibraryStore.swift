@@ -374,7 +374,7 @@ final class LibraryStore {
         }
     }
 
-    private func acceptWrite(_ result: Result<UUID, Error>) -> Bool {
+    private func acceptWrite(_ result: Result<UUID, any Error>) -> Bool {
         guard case .failure(let error) = result else { return true }
         appendScanError(String(localized: "Could not save the library index. \(error.localizedDescription)"))
         return false

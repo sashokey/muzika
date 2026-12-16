@@ -46,7 +46,7 @@ PLIST
 files=()
 find "${root}/muzika" -name '*.swift' ! -name MuzikaApp.swift -print0 > "${scratch}/inputs"
 while IFS= read -r -d "" file; do files+=("${file}"); done < "${scratch}/inputs"
-xcrun swiftc -swift-version 6 -warnings-as-errors -strict-concurrency=complete -strict-memory-safety -O -whole-module-optimization -parse-as-library -D MUZIKA_PLAYBACK_TESTS \
+xcrun swiftc -swift-version 6 -warnings-as-errors -strict-concurrency=complete -strict-memory-safety -require-explicit-sendable -warn-implicit-overrides -enforce-exclusivity=checked -enable-upcoming-feature ExistentialAny -O -whole-module-optimization -parse-as-library -D MUZIKA_PLAYBACK_TESTS \
     -target arm64-apple-macosx27.0 \
     -Xfrontend -disable-sandbox -module-cache-path "${MUZIKA_PLAYBACK_MODULE_CACHE:-${scratch}/module-cache}" \
     "${root}/Tests/Playback/ConfirmedPlaybackCheck.swift" "${files[@]}" -o "${app}/Contents/MacOS/ConfirmedPlaybackCheck"

@@ -12,7 +12,7 @@ if [[ -n "${ADDITIONAL_SWIFT_DRIVER_FLAGS:-}" || "${OTHER_SWIFT_FLAGS:-}" == *@*
 fi
 swift="$(xcrun --find swift)"
 host="$(dirname "${swift}")/../lib/swift/host"
-xcrun swiftc -swift-version 6 -warnings-as-errors -strict-concurrency=complete -strict-memory-safety -I "${host}" -L "${host}" -Xlinker -rpath -Xlinker "${host}" \
+xcrun swiftc -swift-version 6 -warnings-as-errors -strict-concurrency=complete -strict-memory-safety -require-explicit-sendable -warn-implicit-overrides -enforce-exclusivity=checked -enable-upcoming-feature ExistentialAny -I "${host}" -L "${host}" -Xlinker -rpath -Xlinker "${host}" \
     "${root}/Scripts/SwiftPolicy.swift" -o "${scratch}/SwiftPolicy"
 "${scratch}/SwiftPolicy" "${root}"
 bash "${root}/Scripts/check-tools.sh" "${scratch}"
@@ -26,7 +26,7 @@ check_types() {
         if [[ "${argument}" == *.swift ]]; then sources+=("${argument}"); fi
     done
     local dump="${scratch}/${module}.ast"
-    if ! xcrun swiftc -swift-version 6 -warnings-as-errors -strict-concurrency=complete -strict-memory-safety \
+    if ! xcrun swiftc -swift-version 6 -warnings-as-errors -strict-concurrency=complete -strict-memory-safety -require-explicit-sendable -warn-implicit-overrides -enforce-exclusivity=checked -enable-upcoming-feature ExistentialAny \
         -dump-ast -j 4 -module-name "${module}" "$@" > "${dump}" 2>&1; then
         LC_ALL=C grep -aE ' (error|warning):' "${dump}" >&2
         return 1

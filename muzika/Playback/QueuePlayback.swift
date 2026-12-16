@@ -27,7 +27,7 @@ final class QueuePlayback: PlaybackTransport {
     var onTransition: ((UUID) -> Void)?
     var onAdvance: ((UUID, Double) -> Void)?
     var onEnd: (() -> Void)?
-    var onError: ((UUID, Error) -> Void)?
+    var onError: ((UUID, any Error) -> Void)?
 
     init(spatial: Bool) {
         self.spatial = spatial
@@ -174,7 +174,7 @@ final class QueuePlayback: PlaybackTransport {
         onAdvance?(id, elapsed)
     }
 
-    private func finishItem(error: Error?) {
+    private func finishItem(error: (any Error)?) {
         guard let id = source?.id else { return }
         if let error {
             failed.insert(id)
