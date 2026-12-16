@@ -23,7 +23,7 @@ python3.15 -Werror -I -m pip --isolated --disable-pip-version-check --no-cache-d
     --prefix "${tools}" --ignore-installed --no-index --no-compile --quiet --find-links "${wheels}" \
     --require-hashes --only-binary=:all: -r Scripts/checks.lock
 "${tools}/bin/python3.15" -Werror -I -m mypy --version | grep '^mypy 2\.4\.1 '
-"${tools}/bin/shellcheck" --version | grep '^version: 0\.11\.0$'
+"${tools}/bin/shellcheck" --version | grep '^version: 0\.12\.0$'
 
 find "${root}" -type d \( -path "$1" -o -name .git -o -name .build -o -name .superpowers \) -prune -o \
     -type f \( -name '*.sh' -o -name '*.py' -o -name '*.pyi' \) -print0 > "$1/sources"

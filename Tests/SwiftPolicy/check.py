@@ -141,6 +141,14 @@ class SwiftPolicyTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("SC2086", result.stderr + result.stdout)
 
+    def test_pipefail_rejects_early_exit(self) -> None:
+        (self.root / "Tests/race.sh").write_text(
+            "#!/bin/bash\nset -euo pipefail\nprintf '%s\\n' true false | grep -qx true\n")
+        result = subprocess.run(["bash", self.root / "Scripts/check-tools.sh", self.root / "scratch"],
+                                capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("SC2337", result.stderr)
+
     def test_python_invocations_require_strict_warnings(self) -> None:
         for path in ("Scripts/check-swift.sh", "Tests/Playback/run.sh", "Scripts/check-tools.sh"):
             for invocation in ("python3", "python3 -Wdefault", "python3 -Werror -Wignore"):

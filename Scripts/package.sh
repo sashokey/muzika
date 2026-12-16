@@ -46,8 +46,8 @@ test "${buildVersion}" = "${version}"
 codesign -d --entitlements :- "${app}" > "${scratch}/entitlements.plist" 2>/dev/null
 sandbox="$(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.app-sandbox' "${scratch}/entitlements.plist")"
 test "${sandbox}" = true
-if /usr/libexec/PlistBuddy -c 'Print :com.apple.security.get-task-allow' "${scratch}/entitlements.plist" 2>/dev/null | grep -qx true; then
-    exit 1
+if taskAccess="$(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.get-task-allow' "${scratch}/entitlements.plist" 2>/dev/null)"; then
+    test "${taskAccess}" = false
 fi
 
 ln "${archive}" "${output}/${name}"
