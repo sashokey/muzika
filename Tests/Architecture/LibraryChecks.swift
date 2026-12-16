@@ -2,10 +2,8 @@ import Foundation
 
 @MainActor
 enum LibraryChecks {
-    private static let shortWave = Data(base64Encoded:
-        "UklGRkQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YSAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==")!
-    private static let longWave = Data(base64Encoded:
-        "UklGRmQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")!
+    private static let shortWave = "UklGRkQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YSAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=="
+    private static let longWave = "UklGRmQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 
     static func run(_ root: URL) async throws {
         let directory = root.appending(path: "library-checks", directoryHint: .isDirectory).resolvingSymlinksInPath()
@@ -126,8 +124,7 @@ enum LibraryChecks {
         let folder = try makeFolder("album", in: directory)
         let file = folder.appending(path: "song.wav")
         let cover = folder.appending(path: "cover.png")
-        let first = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAQAAAACCAIAAADwyuo0AAAAEElEQVR4nGMQCe2BIwZkDgBf4gepNINS1AAAAABJRU5ErkJggg==")!
-        let second = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAcAAAACCAIAAAAb/VE3AAAAEElEQVR4nGMQCe3BRAxYRQEgbw1naEWGzAAAAABJRU5ErkJggg==")!
+        let (first, second) = try ArchitectureCheck.artworkPair()
         try first.write(to: cover)
         let index = directory.appending(path: "rescan.json")
         let store = LibraryStore(storageURL: index)
@@ -154,7 +151,7 @@ enum LibraryChecks {
                                   "A sidecar replacement refreshes visible thumbnails at the same size")
         ArchitectureCheck.require(groups.snapshot(for: .init(of: store)) != nil, "Sidecar changes retain prepared groups")
 
-        try longWave.write(to: file, options: .atomic)
+        try ArchitectureCheck.fixture(longWave).write(to: file, options: .atomic)
         await store.rescan()
         guard let changed = store.tracks.first else { fatalError("Missing replacement song") }
         ArchitectureCheck.require(changed.duration != song.duration && groups.snapshot(for: .init(of: store)) == nil,
@@ -193,7 +190,7 @@ enum LibraryChecks {
     private static func makeFolder(_ name: String, in directory: URL) throws -> URL {
         let folder = directory.appending(path: name, directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        try shortWave.write(to: folder.appending(path: "song.wav"))
+        try ArchitectureCheck.fixture(shortWave).write(to: folder.appending(path: "song.wav"))
         return folder
     }
 }

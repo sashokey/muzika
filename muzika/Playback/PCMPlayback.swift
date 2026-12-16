@@ -243,8 +243,10 @@ final class PCMPlayback: PlaybackTransport {
     }
 
     func render(_ frameCount: AVAudioFrameCount) throws -> AVAudioPCMBuffer {
-        guard let engine else { throw PCMStreamError.unsupportedFormat }
-        let buffer = AVAudioPCMBuffer(pcmFormat: PCMStreamFormat.format, frameCapacity: frameCount)!
+        guard let engine, mode == .offline, frameCount <= engine.manualRenderingMaximumFrameCount else {
+            throw PCMStreamError.unsupportedFormat
+        }
+        let buffer = try PCMStreamFormat.buffer(frames: frameCount)
         _ = try engine.renderOffline(frameCount, to: buffer)
         return buffer
     }

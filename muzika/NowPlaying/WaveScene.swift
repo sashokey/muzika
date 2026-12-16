@@ -133,7 +133,7 @@ struct WaveHeightField {
 }
 
 struct WaveScene {
-    static let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+    static let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
 
     struct Maps {
         let height: CIImage

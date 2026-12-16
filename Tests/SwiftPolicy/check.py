@@ -205,6 +205,17 @@ class SwiftPolicyTests(unittest.TestCase):
                 (self.root / path).write_text(source)
                 self.verify(path)
 
+    def test_optional_unwrapping(self) -> None:
+        path = "Tests/Forced.swift"
+        (self.root / path).write_text('let message = "ok!"\nlet flag = !enabled && lhs != rhs')
+        self.verify()
+        for source in ("let value = item!", "var item: String!", "let item = value!.first",
+                       "struct Probe { init!() {} }", "class Probe { required init!(flag: Bool) {} }",
+                       'let text = "\\(item!)"', "#if false\nlet value = item!\n#endif"):
+            with self.subTest(source=source):
+                (self.root / path).write_text(source)
+                self.verify(path)
+
     def test_forced_cast(self) -> None:
         path = "Tests/Forced.swift"
         (self.root / path).write_text("let lines = result as! [String]")

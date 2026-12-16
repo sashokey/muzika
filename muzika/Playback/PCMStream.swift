@@ -8,7 +8,19 @@ nonisolated enum PCMStreamFormat {
     static let chunkFrames: AVAudioFrameCount = 8192
 
     static var format: AVAudioFormat {
-        AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: channels)!
+        get throws {
+            guard let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: channels) else {
+                throw PCMStreamError.unsupportedFormat
+            }
+            return format
+        }
+    }
+
+    static func buffer(frames: AVAudioFrameCount) throws -> AVAudioPCMBuffer {
+        guard frames > 0, let buffer = try AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames) else {
+            throw PCMStreamError.unsupportedFormat
+        }
+        return buffer
     }
 }
 
@@ -95,7 +107,7 @@ actor PCMStream {
     init(url: URL, position: Double) throws {
         let file = try AVAudioFile(forReading: url)
         let inputFormat = file.processingFormat
-        let output = PCMStreamFormat.format
+        let output = try PCMStreamFormat.format
         guard inputFormat.sampleRate.isFinite, inputFormat.sampleRate > 0, file.length > 0 else {
             throw PCMStreamError.noSamples
         }
@@ -121,9 +133,7 @@ actor PCMStream {
     func read() throws -> sending PCMChunk? {
         guard !ended, remainingFrames > 0 else { return nil }
         let frames = AVAudioFrameCount(min(remainingFrames, Int64(PCMStreamFormat.chunkFrames)))
-        guard let buffer = AVAudioPCMBuffer(pcmFormat: PCMStreamFormat.format, frameCapacity: frames) else {
-            throw PCMStreamError.unsupportedFormat
-        }
+        let buffer = try PCMStreamFormat.buffer(frames: frames)
         if let converter {
             if let inputError { throw inputError }
             var input = PCMConverterInput(file: file, ended: inputEnded)

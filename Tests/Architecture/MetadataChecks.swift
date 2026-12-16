@@ -17,11 +17,11 @@ enum MetadataChecks {
 
     private static func checkRepeatedComments(in directory: URL) async throws {
         let file = directory.appending(path: "credits.flac")
-        let data = Data(base64Encoded:
+        let data = try ArchitectureCheck.fixture(
             "ZkxhQwAAACIEAAQAAAAOAAAQCsRC8AAABAAAAAAAAAAAAAAAAAAAAAAAhAAAmQAAAAAJAAAACQAAAFRJVExFPUE9Qg8AAABU" +
             "SVRMRT1BbHRlcm5hdGULAAAAQVJUSVNUPUphenoNAAAAYXJ0aXN0PSBSb2NrIAkAAABBUlRJU1Q9ICAMAAAAR0VOUkU9RnVz" +
             "aW9uCQAAAEdFTlJFPVBvcA8AAABBTEJVTUFSVElTVD1EdW8QAAAAQUxCVU1BUlRJU1Q9VHJpb//4qRgABwAAAAAAAHZG"
-        )!
+        )
         try data.write(to: file)
         let track = try await AudioFileMetadata.read(file, addedAt: .distantPast, isTemporary: false)
         ArchitectureCheck.require(BrowseGroup.artistCredits(track) == ["Jazz", "Rock"],
@@ -42,7 +42,7 @@ enum MetadataChecks {
                                   "An unchanged file kept stale credits after updating the metadata reader")
 
         var damaged = data
-        let invalid = damaged.range(of: Data("Alternate".utf8))!
+        guard let invalid = damaged.range(of: Data("Alternate".utf8)) else { throw CocoaError(.fileReadCorruptFile) }
         damaged[invalid.lowerBound] = 0xff
         let other = directory.appending(path: "invalid-comment.flac")
         try damaged.write(to: other)

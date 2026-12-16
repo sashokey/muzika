@@ -546,7 +546,7 @@ enum PerformanceProbe {
     }
 
     private static func writeStereo(_ url: URL, frames: AVAudioFrameCount, signal: (Int) -> Float) throws {
-        let format = PCMStreamFormat.format
+        let format = try PCMStreamFormat.format
         guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames),
               let output = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: format.sampleRate,
                                          channels: 2, interleaved: true),
@@ -813,23 +813,31 @@ enum PerformanceProbe {
                                            preview: { previews.append($0) }, seek: { commits.append($0) }))
         slider.refreshPosition(at: 42)
         try checkSeekUI(slider.doubleValue == 20.031, "Reduce Motion interpolated beyond the snapshot")
-        let arrow = String(UnicodeScalar(NSRightArrowFunctionKey)!)
-        let key = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+        guard let scalar = UnicodeScalar(NSRightArrowFunctionKey) else {
+            throw HomeScrollCheck.Failure("Invalid arrow key")
+        }
+        let arrow = String(scalar)
+        guard let key = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
                                    windowNumber: window.windowNumber, context: nil, characters: arrow,
-                                   charactersIgnoringModifiers: arrow, isARepeat: false, keyCode: 124)!
+                                   charactersIgnoringModifiers: arrow, isARepeat: false, keyCode: 124) else {
+            throw HomeScrollCheck.Failure("Could not create an arrow event")
+        }
         slider.keyDown(with: key)
         try checkSeekUI(commits == [21.031] && slider.doubleValue == 21.031, "Keyboard did not commit an exact seek")
         commits.removeAll()
-        func mouse(_ kind: NSEvent.EventType, at x: CGFloat) -> NSEvent {
-            NSEvent.mouseEvent(with: kind, location: NSPoint(x: x, y: 20), modifierFlags: [],
+        func mouse(_ kind: NSEvent.EventType, at x: CGFloat) throws -> NSEvent {
+            guard let event = NSEvent.mouseEvent(with: kind, location: NSPoint(x: x, y: 20), modifierFlags: [],
                                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                               context: nil, eventNumber: 1, clickCount: 1, pressure: kind == .leftMouseUp ? 0 : 1)!
+                               context: nil, eventNumber: 1, clickCount: 1, pressure: kind == .leftMouseUp ? 0 : 1) else {
+                throw HomeScrollCheck.Failure("Could not create a mouse event")
+            }
+            return event
         }
         if let bitmap = slider.bitmapImageRepForCachingDisplay(in: slider.bounds) {
             slider.cacheDisplay(in: slider.bounds, to: bitmap)
         }
-        let down = mouse(.leftMouseDown, at: 232)
-        let up = mouse(.leftMouseUp, at: 232)
+        let down = try mouse(.leftMouseDown, at: 232)
+        let up = try mouse(.leftMouseUp, at: 232)
         NSApplication.shared.postEvent(up, atStart: false)
         slider.mouseDown(with: down)
         try checkSeekUI(previews.count >= 1 && commits.count == 1 && commits.last == previews.last
@@ -852,7 +860,7 @@ enum PerformanceProbe {
                 committedDuringDrag = committedDuringDrag || !commits.isEmpty
             }
         }
-        slider.mouseDown(with: mouse(.leftMouseDown, at: 200))
+        slider.mouseDown(with: try mouse(.leftMouseDown, at: 200))
         try checkSeekUI(previews == [65, 72] && commits == [72] && !committedDuringDrag,
                         "Drag updates did not preview independently of the release seek")
     }
@@ -899,10 +907,11 @@ enum PerformanceProbe {
             let bytes = [surface.height, surface.lighting]
             let actualDigests = bytes.map { SHA256.hash(data: $0).map { ($0 < 16 ? "0" : "") + String($0, radix: 16) }.joined() }
             try checkWaveMaps(actualDigests == digests, "Reusable CPU payloads differed from the v23 map bytes")
-            let textureBytes = textures.map { texture in
+            let textureBytes = try textures.map { texture in
                 var data = Data(count: WaveHeightField.Surface.byteCount)
-                unsafe data.withUnsafeMutableBytes {
-                    unsafe texture.getBytes($0.baseAddress!, bytesPerRow: 256,
+                try unsafe data.withUnsafeMutableBytes {
+                    guard let start = $0.baseAddress else { throw HomeScrollCheck.Failure("Missing texture bytes") }
+                    unsafe texture.getBytes(start, bytesPerRow: 256,
                                      from: MTLRegionMake2D(0, 0, 64, 48), mipmapLevel: 0)
                 }
                 return data
@@ -929,7 +938,12 @@ enum PerformanceProbe {
             command.waitUntilCompleted()
             try checkWaveMaps(command.status == .completed && presentation.complete(submission, succeeded: true),
                               "The completed command did not release ownership")
-            return bytes.map { unsafe $0.withUnsafeBytes { UInt(bitPattern: $0.baseAddress!) } }
+            return try bytes.map { data in
+                try unsafe data.withUnsafeBytes {
+                    guard let start = $0.baseAddress else { throw HomeScrollCheck.Failure("Missing wave bytes") }
+                    return UInt(bitPattern: start)
+                }
+            }
         }
 
         let first = try verifyFrame(tone: 0.8, digests: [
@@ -983,18 +997,19 @@ enum PerformanceProbe {
         }
     }
 
-    private static func rasterizedWave(_ image: CIImage, extent: CGRect, colorSpace: CGColorSpace?, context: CIContext) -> Data {
+    private static func rasterizedWave(_ image: CIImage, extent: CGRect, colorSpace: CGColorSpace?, context: CIContext) throws -> Data {
         let stride = Int(extent.width) * 4
         var data = Data(count: stride * Int(extent.height))
-        unsafe data.withUnsafeMutableBytes {
-            unsafe context.render(image, toBitmap: $0.baseAddress!, rowBytes: stride,
+        try unsafe data.withUnsafeMutableBytes {
+            guard let start = $0.baseAddress else { throw HomeScrollCheck.Failure("Missing bitmap bytes") }
+            unsafe context.render(image, toBitmap: start, rowBytes: stride,
                            bounds: extent, format: .RGBA8, colorSpace: colorSpace)
         }
         return data
     }
 
-    private static func checkWaveMaps(_ condition: @autoclosure () -> Bool, _ message: String) throws {
-        if !condition() { throw HomeScrollCheck.Failure(message) }
+    private static func checkWaveMaps(_ condition: @autoclosure () throws -> Bool, _ message: String) throws {
+        if try !condition() { throw HomeScrollCheck.Failure(message) }
     }
 
     private static func verifyTrackCreditVisibility(_ track: AudioTrack) throws {
@@ -1170,7 +1185,7 @@ enum PerformanceProbe {
         }
 
         private static func coverImage() throws -> Data {
-            let color = CGColorSpace(name: CGColorSpace.sRGB)!
+            let color = WaveScene.colorSpace
             let shades: [CGColor] = [CGColor(red: 0.8, green: 0.22, blue: 0.12, alpha: 1),
                 CGColor(red: 0.12, green: 0.22, blue: 0.8, alpha: 1)]
             guard let gradient = unsafe CGGradient(colorsSpace: color, colors: shades as CFArray, locations: nil),

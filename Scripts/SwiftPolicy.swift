@@ -58,6 +58,23 @@ final class SourcePolicy: SyntaxVisitor {
         return false
     }
 
+    override func visit(_ node: ForceUnwrapExprSyntax) -> SyntaxVisitorContinueKind {
+        violation = Violation(path, "Forced unwrap")
+        return .visitChildren
+    }
+
+    override func visit(_ node: ImplicitlyUnwrappedOptionalTypeSyntax) -> SyntaxVisitorContinueKind {
+        violation = Violation(path, "Implicitly unwrapped optional")
+        return .visitChildren
+    }
+
+    override func visit(_ node: InitializerDeclSyntax) -> SyntaxVisitorContinueKind {
+        if node.optionalMark?.tokenKind == .exclamationMark {
+            violation = Violation(path, "Implicitly unwrapped initializer")
+        }
+        return .visitChildren
+    }
+
     override func visit(_ node: UnresolvedAsExprSyntax) -> SyntaxVisitorContinueKind {
         if node.questionOrExclamationMark?.tokenKind == .exclamationMark {
             violation = Violation(path, "Forced cast")

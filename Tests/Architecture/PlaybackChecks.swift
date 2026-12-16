@@ -192,7 +192,9 @@ enum PlaybackChecks {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
         try FileManager.default.copyItem(at: first.url, to: folder.appending(path: "last.flac"))
         await library.addSource(folder)
-        let last = library.tracks.first { $0.id != first.id }!
+        guard let last = library.tracks.first(where: { $0.id != first.id }) else {
+            throw CocoaError(.fileNoSuchFile)
+        }
         let playback = PlaybackController(library: library, defaults: MemoryDefaults(), mode: .offline)
         defer { playback.dismiss() }
         library.onCatalogChange = { [weak playback] in playback?.reconcileLibrary() }
@@ -305,9 +307,11 @@ enum PlaybackChecks {
     }
 
     private static func writeWave(_ url: URL, amplitude: Float) throws {
-        let format = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1)!
+        guard let format = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1),
+              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 48_000) else {
+            throw PCMStreamError.unsupportedFormat
+        }
         let file = try AVAudioFile(forWriting: url, settings: format.settings)
-        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 48_000)!
         buffer.frameLength = buffer.frameCapacity
         guard buffer.stride == 1, let channels = unsafe buffer.floatChannelData else { throw PCMStreamError.unsupportedFormat }
         var samples = unsafe MutableSpan(_unsafeStart: channels[0], count: Int(buffer.frameLength))

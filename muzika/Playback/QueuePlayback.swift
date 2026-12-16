@@ -258,11 +258,12 @@ private nonisolated final class QueueSpectrumTap {
                                                startsStream: flags.pointee & kMTAudioProcessingTapFlag_StartOfStream != 0)
             }
         )
+        guard let format = try? PCMStreamFormat.format else { return nil }
         var tap: MTAudioProcessingTap?
         let result = withExtendedLifetime(state) {
             unsafe MTAudioProcessingTapCreateWithPreferredFormat(
                 kCFAllocatorDefault, &callbacks, kMTAudioProcessingTapCreationFlag_PostEffects,
-                PCMStreamFormat.format.formatDescription, &tap
+                format.formatDescription, &tap
             )
         }
         guard result == noErr, let tap else { return nil }

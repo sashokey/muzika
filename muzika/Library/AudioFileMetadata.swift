@@ -127,9 +127,9 @@ nonisolated enum AudioFileMetadata {
 
     private static func property<T: BitwiseCopyable>(_ file: AudioFileID, _ key: AudioFilePropertyID, default value: T) -> T? {
         var result = value
-        var size = UInt32(MemoryLayout<T>.size)
-        let status = withUnsafeMutableBytes(of: &result) {
-            unsafe AudioFileGetProperty(file, key, &size, $0.baseAddress!)
+        guard var size = UInt32(exactly: MemoryLayout<T>.size), size > 0 else { return nil }
+        let status = withUnsafeMutablePointer(to: &result) {
+            unsafe AudioFileGetProperty(file, key, &size, $0)
         }
         return status == noErr && size == MemoryLayout<T>.size ? result : nil
     }

@@ -428,8 +428,7 @@ enum CatalogChecks {
     private static func temporaryArtwork(_ root: URL, _ check: Check) async throws {
         let f = try Fixture(root, name: "temporary")
         let image = f.directory.appending(path: "cover.png")
-        let first = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAQAAAACCAIAAADwyuo0AAAAEElEQVR4nGMQCe2BIwZkDgBf4gepNINS1AAAAABJRU5ErkJggg==")!
-        let second = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAcAAAACCAIAAAAb/VE3AAAAEElEQVR4nGMQCe3BRAxYRQEgbw1naEWGzAAAAABJRU5ErkJggg==")!
+        let (first, second) = try ArchitectureCheck.artworkPair()
         try first.write(to: image)
         let song = await f.library.indexTemporary([f.directory])[0]
         let old = await BrowseArtwork.loadThumbnail(for: song, in: f.library, pixelSize: 88)

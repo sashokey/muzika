@@ -9,7 +9,8 @@ enum AudioConcurrencyChecks {
             fatalError("Expected two converted chunks")
         }
         ArchitectureCheck.require(first.buffer !== second.buffer, "The decoder reused an exported buffer")
-        ArchitectureCheck.require(first.buffer.format == PCMStreamFormat.format, "Incorrect converted format")
+        let format = try PCMStreamFormat.format
+        ArchitectureCheck.require(first.buffer.format == format, "Incorrect converted format")
         var frames = Int(first.buffer.frameLength + second.buffer.frameLength)
         while let chunk = try await stream.read() {
             frames += Int(chunk.buffer.frameLength)
@@ -17,10 +18,28 @@ enum AudioConcurrencyChecks {
         ArchitectureCheck.require(frames == 144_000, "Lost converted PCM frames")
         let tail = try await stream.read()
         ArchitectureCheck.require(tail == nil, "PCM stream resumed after EOF")
+        try checkInvalidBuffers()
         checkMailbox()
         try checkShortBuffers()
         await checkConcurrentCapture()
         checkHistory()
+    }
+
+    private static func checkInvalidBuffers() throws {
+        let playback = try PCMPlayback(mode: .offline)
+        for frames: AVAudioFrameCount in [0, 4097] {
+            do {
+                _ = try playback.render(frames)
+                ArchitectureCheck.require(false, "Accepted an invalid offline frame count")
+            } catch PCMStreamError.unsupportedFormat {}
+        }
+        guard let fft = SpectrumFFT(count: 4) else { throw PCMStreamError.unsupportedFormat }
+        var real: [Float] = [1, 0, 0, 0]
+        var imaginary: [Float] = []
+        ArchitectureCheck.require(!fft.transform(&real, imaginary: &imaginary), "Accepted a short FFT buffer")
+        imaginary = [1, 2, 3, 4]
+        ArchitectureCheck.require(fft.transform(&real, imaginary: &imaginary)
+            && real == [1, 1, 1, 1] && imaginary == [0, 0, 0, 0], "Incorrect impulse transform")
     }
 
     private static func checkMailbox() {

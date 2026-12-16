@@ -4,6 +4,17 @@ import Synchronization
 
 @main
 enum ArchitectureCheck {
+    static func fixture(_ base64: String) throws -> Data {
+        guard let data = Data(base64Encoded: base64) else { throw CocoaError(.fileReadCorruptFile) }
+        return data
+    }
+
+    static func artworkPair() throws -> (Data, Data) {
+        let first = try fixture("iVBORw0KGgoAAAANSUhEUgAAAAQAAAACCAIAAADwyuo0AAAAEElEQVR4nGMQCe2BIwZkDgBf4gepNINS1AAAAABJRU5ErkJggg==")
+        let second = try fixture("iVBORw0KGgoAAAANSUhEUgAAAAcAAAACCAIAAAAb/VE3AAAAEElEQVR4nGMQCe3BRAxYRQEgbw1naEWGzAAAAABJRU5ErkJggg==")
+        return (first, second)
+    }
+
     @MainActor
     static func main() async throws {
         let versionResults = PreferencesItem.matching("Version").filter { $0.page == .about }
@@ -398,8 +409,7 @@ enum ArchitectureCheck {
         let song = track("artwork", in: directory)
         try Data().write(to: song.url)
         let cover = directory.appending(path: "cover.png")
-        let first = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAQAAAACCAIAAADwyuo0AAAAEElEQVR4nGMQCe2BIwZkDgBf4gepNINS1AAAAABJRU5ErkJggg==")!
-        let replacement = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAcAAAACCAIAAAAb/VE3AAAAEElEQVR4nGMQCe3BRAxYRQEgbw1naEWGzAAAAABJRU5ErkJggg==")!
+        let (first, replacement) = try ArchitectureCheck.artworkPair()
         try first.write(to: cover)
         let store = LibraryStore(storageURL: directory.appending(path: "index.json"))
         let initial = await BrowseArtwork.loadThumbnail(for: song, in: store, pixelSize: 88)
@@ -568,7 +578,9 @@ enum ArchitectureCheck {
         let file = parent.appending(path: "home-early-wake.json")
         let song = track("alpha")
         let initialTime = Date.now
-        let cutoff = Calendar.current.date(byAdding: .day, value: -7, to: initialTime)!
+        guard let cutoff = Calendar.current.date(byAdding: .day, value: -7, to: initialTime) else {
+            throw CocoaError(.formatting)
+        }
         let events = (1...2).map { seconds in
             ListeningEvent(trackID: song.id, timestamp: cutoff.addingTimeInterval(10), title: song.title,
                            artist: song.artist, seconds: Double(seconds), started: true)

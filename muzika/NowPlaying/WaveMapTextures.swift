@@ -23,18 +23,20 @@ final class WaveMapTextures {
     }
 
     func upload(_ surface: WaveHeightField.Surface) -> WaveScene.Maps? {
-        Self.replace(heightTexture, with: surface.height)
-        Self.replace(lightingTexture, with: surface.lighting)
-        guard let height = CIImage(mtlTexture: heightTexture, options: [.colorSpace: NSNull()]),
+        guard Self.replace(heightTexture, with: surface.height),
+              Self.replace(lightingTexture, with: surface.lighting),
+              let height = CIImage(mtlTexture: heightTexture, options: [.colorSpace: NSNull()]),
               let lighting = CIImage(mtlTexture: lightingTexture, options: [.colorSpace: WaveScene.colorSpace]) else { return nil }
         return WaveScene.Maps(height: height.oriented(.downMirrored), lighting: lighting.oriented(.downMirrored))
     }
 
-    private static func replace(_ texture: any MTLTexture, with bytes: Data) {
-        precondition(bytes.count == rowBytes * height)
-        unsafe bytes.withUnsafeBytes {
+    private static func replace(_ texture: any MTLTexture, with bytes: Data) -> Bool {
+        guard bytes.count == rowBytes * height else { return false }
+        return unsafe bytes.withUnsafeBytes {
+            guard let start = $0.baseAddress else { return false }
             unsafe texture.replace(region: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0,
-                            withBytes: $0.baseAddress!, bytesPerRow: rowBytes)
+                                   withBytes: start, bytesPerRow: rowBytes)
+            return true
         }
     }
 }

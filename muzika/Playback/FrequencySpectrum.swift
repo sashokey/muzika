@@ -143,13 +143,15 @@ nonisolated final class SpectrumMailbox: Sendable {
 
     isolated deinit { unsafe vDSP_destroy_fftsetup(setup) }
 
-    func transform(_ real: inout [Float], imaginary: inout [Float]) {
-        precondition(real.count == 1 << exponent && imaginary.count == real.count)
+    func transform(_ real: inout [Float], imaginary: inout [Float]) -> Bool {
+        guard real.count == 1 << exponent, imaginary.count == real.count else { return false }
         for index in imaginary.indices { imaginary[index] = 0 }
-        real.withUnsafeMutableBufferPointer { real in
+        return real.withUnsafeMutableBufferPointer { real in
             imaginary.withUnsafeMutableBufferPointer { imaginary in
-                var split = unsafe DSPSplitComplex(realp: real.baseAddress!, imagp: imaginary.baseAddress!)
+                guard let realStart = real.baseAddress, let imaginaryStart = imaginary.baseAddress else { return false }
+                var split = unsafe DSPSplitComplex(realp: realStart, imagp: imaginaryStart)
                 unsafe vDSP_fft_zip(setup, &split, 1, exponent, FFTDirection(FFT_FORWARD))
+                return true
             }
         }
     }
@@ -205,7 +207,10 @@ final class FrequencySpectrum {
         for index in real.indices {
             real[index] *= window[index]
         }
-        setup.transform(&real, imaginary: &imaginary)
+        guard setup.transform(&real, imaginary: &imaginary) else {
+            clearLevels()
+            return levels
+        }
         let normalization = 4 / Float(SpectrumMailbox.frameCount)
         for band in levels.indices {
             let start = max(1, bins[band])

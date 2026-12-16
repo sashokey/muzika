@@ -74,8 +74,11 @@ final class AudioInfoSpectrum {
             right[index] *= window[index]
         }
         for index in binPower.indices { binPower[index] = 0 }
-        Self.addPower(left: &left, imaginary: &imaginary, power: &binPower, setup: setup)
-        Self.addPower(left: &right, imaginary: &imaginary, power: &binPower, setup: setup)
+        guard Self.addPower(left: &left, imaginary: &imaginary, power: &binPower, setup: setup),
+              Self.addPower(left: &right, imaginary: &imaginary, power: &binPower, setup: setup) else {
+            reset()
+            return []
+        }
 
         let binsPerHertz = Double(window.count) / rate
         for band in currentLevels.indices {
@@ -91,10 +94,11 @@ final class AudioInfoSpectrum {
     }
 
     private static func addPower(left: inout [Float], imaginary: inout [Float], power: inout [Float],
-                                 setup: SpectrumFFT) {
-        setup.transform(&left, imaginary: &imaginary)
+                                 setup: SpectrumFFT) -> Bool {
+        guard setup.transform(&left, imaginary: &imaginary) else { return false }
         for bin in power.indices {
             power[bin] += left[bin] * left[bin] + imaginary[bin] * imaginary[bin]
         }
+        return true
     }
 }
