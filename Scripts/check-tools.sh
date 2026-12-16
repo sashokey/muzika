@@ -10,7 +10,7 @@ export MYPY_CACHE_DIR="$1/mypy-cache"
 wheels="${MUZIKA_WHEELS:-${root}/.build/checks}"
 if [[ "${1:-}" == --prepare ]]; then
     python3.15 -Werror -I -m pip --isolated --disable-pip-version-check --no-cache-dir download \
-        --require-hashes --only-binary=:all: --dest "${wheels}" -r Scripts/checks.lock
+        --require-hashes --only-binary=:all: --dest "${wheels}" -r Scripts/pip.lock -r Scripts/checks.lock
     exit 0
 fi
 if [[ ! -d "${wheels}" ]]; then
@@ -18,10 +18,15 @@ if [[ ! -d "${wheels}" ]]; then
     exit 1
 fi
 tools="${1:?Missing scratch directory}/tools"
+mkdir -p "$1"
+mkdir "${tools}"
 python3.15 -Werror -I -m venv --without-pip "${tools}"
 python3.15 -Werror -I -m pip --isolated --disable-pip-version-check --no-cache-dir install \
     --prefix "${tools}" --ignore-installed --no-index --no-compile --quiet --find-links "${wheels}" \
-    --require-hashes --only-binary=:all: -r Scripts/checks.lock
+    --require-hashes --only-binary=:all: -r Scripts/pip.lock
+"${tools}/bin/python3.15" -Werror -I -m pip --isolated --disable-pip-version-check --no-cache-dir install \
+    --no-index --no-compile --quiet --find-links "${wheels}" --require-hashes --only-binary=:all: -r Scripts/checks.lock
+"${tools}/bin/python3.15" -Werror -I -m pip --isolated --disable-pip-version-check --no-cache-dir check
 "${tools}/bin/python3.15" -Werror -I -m mypy --version | grep '^mypy 2\.4\.1 '
 "${tools}/bin/shellcheck" --version | grep '^version: 0\.12\.0$'
 

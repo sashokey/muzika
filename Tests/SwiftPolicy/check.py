@@ -141,6 +141,22 @@ class SwiftPolicyTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("SC2086", result.stderr + result.stdout)
 
+    def test_rejects_reused_environment(self) -> None:
+        scratch = self.root / "scratch"
+        (scratch / "tools").mkdir(parents=True)
+        result = subprocess.run(["bash", self.root / "Scripts/check-tools.sh", scratch],
+                                capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("tools", result.stderr)
+
+    def test_rejects_changed_installer_hash(self) -> None:
+        lock = self.root / "Scripts/pip.lock"
+        lock.write_text(lock.read_text().split("sha256:")[0] + "sha256:" + "0" * 64 + "\n")
+        result = subprocess.run(["bash", self.root / "Scripts/check-tools.sh", self.root / "scratch"],
+                                capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("hashes", result.stderr.lower())
+
     def test_pipefail_rejects_early_exit(self) -> None:
         (self.root / "Tests/race.sh").write_text(
             "#!/bin/bash\nset -euo pipefail\nprintf '%s\\n' true false | grep -qx true\n")
