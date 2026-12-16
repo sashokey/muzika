@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import SwiftParser
 import SwiftSyntax
@@ -13,6 +14,12 @@ struct Violation: Error, CustomStringConvertible {
 final class SourcePolicy: SyntaxVisitor {
     let path: String
     private var violation: Violation?
+    private var reviewedStorage = false
+
+    private static let storageDigests = [
+        "muzika/Playback/FrequencySpectrum.swift": "3c806c8d72777de702e741e49d7df671fa2aa5c0886d217abaa9f7cfb0ebb24b",
+        "muzika/Library/LibrarySourceWatcher.swift": "72baee6e3636065831b63289dae61e77a0bf45cf7bf29aa3fbaab42b489167d8"
+    ]
 
     init(path: String) {
         self.path = path
@@ -20,12 +27,16 @@ final class SourcePolicy: SyntaxVisitor {
     }
 
     func check(_ source: String) throws {
-        guard ["unchecked", "unsafe", "preconcurrency", "diagnose", "!", "Any", "safe"].contains(where: source.contains) else { return }
+        guard ["unchecked", "unsafe", "preconcurrency", "diagnose", "!", "Any", "safe", "extension"].contains(where: source.contains) else { return }
         walk(Parser.parse(source: source))
         if let violation { throw violation }
     }
 
     override func visit(_ token: TokenSyntax) -> SyntaxVisitorContinueKind {
+        if case .identifier(let name) = token.tokenKind,
+           ["unsafeBitCast", "unsafeDowncast", "unsafelyUnwrapped"].contains(name.trimmingCharacters(in: CharacterSet(charactersIn: "`"))) {
+            violation = Violation(path, "Unchecked conversion or unwrap")
+        }
         if token.text == "Any", token.tokenKind == .keyword(.Any), !isFrameworkSignature(token) {
             violation = Violation(path, "Narrow Any at the framework boundary")
         }
@@ -40,16 +51,19 @@ final class SourcePolicy: SyntaxVisitor {
                let method = signature.parent?.as(FunctionDeclSyntax.self),
                method.modifiers.contains(where: { $0.name.text == "override" }),
                let type = method.parent?.parent?.parent?.parent?.as(ClassDeclSyntax.self) {
-                switch (path, type.name.text, method.name.text) {
-                case ("muzika/Lyrics/TimedLyricsScrollView.swift", "LyricsCanvas", "accessibilityChildren"),
-                     ("muzika/Lyrics/TimedLyricsScrollView.swift", "LyricsAccessibilityRow", "accessibilityValue"),
-                     ("muzika/NowPlaying/SmoothSeekSlider.swift", "NativeSeekSlider", "accessibilityValue"),
-                     ("muzika/NowPlaying/SmoothSeekSlider.swift", "NativeSeekSlider", "setAccessibilityValue"):
+                let declaration = method.name.text + signature.trimmedDescription
+                switch (path, type.name.text, declaration) {
+                case ("muzika/Lyrics/TimedLyricsScrollView.swift", "LyricsCanvas", "accessibilityChildren() -> [Any]?"),
+                     ("muzika/Lyrics/TimedLyricsScrollView.swift", "LyricsAccessibilityRow", "accessibilityValue() -> Any?"),
+                     ("muzika/NowPlaying/SmoothSeekSlider.swift", "NativeSeekSlider", "accessibilityValue() -> Any?"),
+                     ("muzika/NowPlaying/SmoothSeekSlider.swift", "NativeSeekSlider", "setAccessibilityValue(_ accessibilityValue: Any?)"):
                     return true
                 case ("Tests/Architecture/ArchitectureCheck.swift", "MemoryDefaults", _),
-                     ("Tests/Playback/ConfirmedPlaybackCheck.swift", "Defaults", _),
                      ("Tests/Performance/PerformanceProbe.swift", "BenchmarkDefaults", _):
-                    return method.name.text == "object" || method.name.text == "set"
+                    return declaration == "object(forKey defaultName: String) -> Any?"
+                        || declaration == "set(_ value: Any?, forKey defaultName: String)"
+                case ("Tests/Playback/ConfirmedPlaybackCheck.swift", "Defaults", _):
+                    return declaration == "object(forKey key: String) -> Any?" || declaration == "set(_ value: Any?, forKey key: String)"
                 default: return false
                 }
             }
@@ -89,16 +103,32 @@ final class SourcePolicy: SyntaxVisitor {
         return .visitChildren
     }
 
+    override func visit(_ node: ExtensionDeclSyntax) -> SyntaxVisitorContinueKind {
+        let type = node.extendedType.lastToken(viewMode: .sourceAccurate)?.text.trimmingCharacters(in: CharacterSet(charactersIn: "`"))
+        if type == "SpectrumFFT" || type == "LibrarySourceWatcher" {
+            violation = Violation(path, "Keep reviewed storage operations inside the @safe declaration")
+        }
+        return .visitChildren
+    }
+
     override func visit(_ node: AttributeSyntax) -> SyntaxVisitorContinueKind {
         let name = node.attributeName.trimmedDescription
         switch name {
         case "safe":
-            let type = node.parent?.parent?.as(ClassDeclSyntax.self)
-            let ownedStorage = (path == "muzika/Playback/FrequencySpectrum.swift" && type?.name.text == "SpectrumFFT")
-                || (path == "muzika/Library/LibrarySourceWatcher.swift" && type?.name.text == "LibrarySourceWatcher")
-            if !ownedStorage || type?.parent?.parent?.parent?.is(SourceFileSyntax.self) != true {
+            guard !reviewedStorage, let expected = Self.storageDigests[path],
+                  let type = node.parent?.parent?.as(ClassDeclSyntax.self),
+                  type.parent?.parent?.parent?.is(SourceFileSyntax.self) == true else {
                 violation = Violation(path, "Unreviewed @safe declaration")
+                return .skipChildren
             }
+            let digest = SHA256.hash(data: Data(type.trimmedDescription.utf8))
+            let hex = digest.map { ($0 < 16 ? "0" : "") + String($0, radix: 16) }.joined()
+            if hex != expected {
+                violation = Violation(path, "Review changes to @safe storage and its operations")
+            }
+            reviewedStorage = true
+        case "unsafe":
+            violation = Violation(path, "Unapproved @unsafe declaration")
         case "unchecked":
             violation = Violation(path, "Unapproved @unchecked conformance")
         case "preconcurrency":
@@ -115,8 +145,8 @@ final class SourcePolicy: SyntaxVisitor {
     }
 
     override func visit(_ node: DeclModifierSyntax) -> SyntaxVisitorContinueKind {
-        if node.name.text == "nonisolated", node.detail?.detail.text == "unsafe" {
-            violation = Violation(path, "Unapproved nonisolated(unsafe)")
+        if node.detail?.detail.text == "unsafe" {
+            violation = Violation(path, "Unapproved \(node.name.text)(unsafe)")
         }
         return .visitChildren
     }

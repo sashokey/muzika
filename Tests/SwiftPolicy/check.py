@@ -221,10 +221,32 @@ class SwiftPolicyTests(unittest.TestCase):
         (self.root / path).write_text("let lines = result as! [String]")
         self.verify(path)
 
+    def test_reviewed_storage_cannot_expand(self) -> None:
+        for path, name in ((SPECTRUM, "SpectrumFFT"),
+                           ("muzika/Library/LibrarySourceWatcher.swift", "LibrarySourceWatcher")):
+            declaration = f"@safe final class {name} {{"
+            for member in ("var extra: UnsafeRawPointer?",
+                           "func read(_ p: UnsafePointer<Int>) -> Int { unsafe p.pointee }"):
+                with self.subTest(path=path, member=member):
+                    self.replace(path, declaration, declaration + "\n    " + member)
+                    self.verify(path)
+            (self.root / path).write_text((ROOT / path).read_text() +
+                                          f"extension {name} {{ func read(_ p: UnsafePointer<Int>) -> Int {{ unsafe p.pointee }} }}")
+            self.verify(path)
+            shutil.copy(ROOT / path, self.root / path)
+
+    def test_framework_exception_requires_exact_signature(self) -> None:
+        path = "Tests/Architecture/ArchitectureCheck.swift"
+        self.replace(path, "override func object(forKey defaultName: String) -> Any?",
+                     "override func object(forKey defaultName: Any) -> Any?")
+        self.verify(path)
+
     def test_application_and_test_exceptions(self) -> None:
         for directory in ("muzika", "Tests"):
             path = directory + "/Extra.swift"
-            for source in ("@preconcurrency import AVFAudio",
+            for source in ("@unsafe func bypass() {}", "class C { unowned(unsafe) var object: C? }",
+                           "let erased = unsafe unsafeBitCast(1, to: Double.self)", "let x = item.unsafelyUnwrapped",
+                           "@preconcurrency import AVFAudio",
                            "extension Extra: @preconcurrency Equatable {}",
                            "nonisolated /* gap */ ( unsafe ) var shared = 0",
                            "struct Extra: @unchecked\n Swift.Sendable {}",
