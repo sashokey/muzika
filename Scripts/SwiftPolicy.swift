@@ -153,6 +153,7 @@ final class SourcePolicy: SyntaxVisitor {
 }
 
 enum BuildPolicy {
+    static let suites = ["Architecture", "Lyrics", "Performance", "Playback"]
     static let required = ["SWIFT_VERSION": "6.0", "SWIFT_TREAT_WARNINGS_AS_ERRORS": "YES",
                            "SWIFT_STRICT_MEMORY_SAFETY": "YES", "SWIFT_STRICT_CONCURRENCY": "complete",
                            "SWIFT_ENFORCE_EXCLUSIVE_ACCESS": "on", "SWIFT_DISABLE_SAFETY_CHECKS": "NO",
@@ -164,7 +165,7 @@ enum BuildPolicy {
                                  "-suppress-remarks", "-disable-diagnostic", "-diagnostic-style=ignore",
                                  "-enforce-exclusivity", "-remove-runtime-asserts", "-disable-availability-checking",
                                  "-disable-upcoming-feature", "-enable-upcoming-feature", "-assert-config",
-                                 "-disable-dynamic-actor-isolation", "-disable-actor-data-race-checks"]
+                                 "-disable-dynamic-actor-isolation", "-disable-actor-data-race-checks", "-disable-sandbox"]
 
     static func checkSettings(_ settings: [String: String], path: String, requireAll: Bool = false) throws {
         if requireAll {
@@ -198,6 +199,21 @@ enum BuildPolicy {
               let configs = objects[list]?["buildConfigurations"] as? [String], !configs.isEmpty else {
             throw Violation(path, "Cannot read project configurations")
         }
+        guard let targets = objects[rootID]?["targets"] as? [String], !targets.isEmpty else {
+            throw Violation(path, "Missing build targets")
+        }
+        for target in targets {
+            guard let phases = objects[target]?["buildPhases"] as? [String],
+                  let first = phases.first, let policy = objects[first],
+                  policy["isa"] as? String == "PBXShellScriptBuildPhase",
+                  policy["alwaysOutOfDate"] as? String == "1",
+                  policy["runOnlyForDeploymentPostprocessing"] as? String == "0",
+                  policy["buildActionMask"] as? String == "2147483647",
+                  policy["shellPath"] as? String == "/bin/bash",
+                  policy["shellScript"] as? String == #"bash "$SRCROOT/Scripts/check-swift.sh""# else {
+                throw Violation(path, "Run all source checks before compiling each target")
+            }
+        }
         for id in configs where objects[id]?["buildSettings"] == nil {
             throw Violation(path, "Missing project build settings")
         }
@@ -217,7 +233,7 @@ enum BuildPolicy {
         }
     }
 
-    static func checkTools(_ commands: String, path: String) throws {
+    static func checkTools(_ commands: [String], path: String) throws {
         let options = ["--strict", "--disallow-any-expr", "--disallow-any-explicit", "--disallow-any-decorated",
                        "--disallow-any-unimported", "--disallow-any-generics", "--disallow-subclassing-any",
                        "--warn-unreachable", "--strict-equality-for-none", "--strict-bytes", "--no-incremental",
@@ -225,7 +241,7 @@ enum BuildPolicy {
         let codes = ["explicit-override", "mutable-override", "redundant-self", "unimported-reveal", "exhaustive-match",
                      "ignore-without-code", "unused-awaitable", "possibly-undefined", "redundant-expr", "truthy-bool",
                      "truthy-iterable", "deprecated"]
-        let calls = commands.split(whereSeparator: \.isNewline).filter { $0.contains("-m mypy --config-file") }
+        let calls = commands.filter { $0.contains("-m mypy --config-file") }
         guard calls.count == 1, let invocation = calls.first else { throw Violation(path, "Missing mypy check") }
         let arguments = invocation.split(whereSeparator: \.isWhitespace).map(String.init)
         let prefix = [#""${tools}/bin/python3.15""#, "-Werror", "-I", "-m", "mypy", "--config-file", #""$1/mypy.ini""#]
@@ -233,8 +249,9 @@ enum BuildPolicy {
         let diagnostics = codes.flatMap { ["--enable-error-code", $0] }
         guard arguments == required + diagnostics + [#""${modules[@]}""#],
               commands.contains(#""${tools}/bin/shellcheck" --norc --enable=all --severity=style "${scripts[@]}""#),
-              commands.contains("-I Scripts/check_types.py "),
-              commands.contains("bash -n "), commands.contains("--require-hashes") else {
+              commands.contains(#""${tools}/bin/python3.15" -Werror -I Scripts/check_types.py "$1/report" "${modules[@]}""#),
+              commands.contains(#"*.sh) bash -n "${file}"; scripts+=("${file}") ;;"#),
+              commands.filter({ $0.contains("--require-hashes") }).count == 3 else {
             throw Violation(path, "Invalid tool checks")
         }
     }
@@ -244,9 +261,27 @@ enum BuildPolicy {
         let executable = commands.split(whereSeparator: \.isNewline)
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.hasPrefix("#") }
-        if path == "Scripts/check-tools.sh" { try checkTools(executable.joined(separator: "\n"), path: path) }
-        if path == "Scripts/check-swift.sh", !executable.contains(#"bash "${root}/Scripts/check-tools.sh" "${scratch}""#) {
-            throw Violation(path, "Missing script analysis")
+        let suite = suites.first { path == "Tests/\($0)/run.sh" }
+        if path.hasPrefix("Scripts/") || suite != nil {
+            guard executable.first == "set -euo pipefail" else { throw Violation(path, "Missing strict Bash options") }
+        }
+        if let suite {
+            let call = #"bash "${root}/Scripts/check-swift.sh" \#(suite)"#
+            guard let gate = executable.firstIndex(of: call),
+                  let compiler = executable.firstIndex(where: { $0.contains("swiftc") }), gate < compiler,
+                  executable[compiler].contains(#""${root}/Tests/\#(suite)/"*.swift"#) else {
+                throw Violation(path, "Check and compile the entire test suite")
+            }
+        }
+        if path == "Scripts/check-tools.sh" { try checkTools(executable, path: path) }
+        if path == "Scripts/check-swift.sh" {
+            let all = suites.joined(separator: " ")
+            guard executable.contains(#""${scratch}/SwiftPolicy" "${root}""#),
+                  executable.contains(#"bash "${root}/Scripts/check-tools.sh" "${scratch}""#),
+                  executable.contains(#""${scratch}/SwiftPolicy" --types "${sources[@]}" < "${scratch}/bindings""#),
+                  executable.contains(#"for suite in \#(all); do check_suite "${suite}"; done ;;"#) else {
+                throw Violation(path, "Missing mandatory analysis")
+            }
         }
         if commands.contains(/#\s*shellcheck\s+/) {
             throw Violation(path, "ShellCheck directives are not permitted")
@@ -274,17 +309,23 @@ enum BuildPolicy {
 func checkFiles(in directory: URL, root: URL) throws {
     let entries = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
     for file in entries {
+        let path = String(file.path.dropFirst(root.path.count + 1))
+        if try file.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == true {
+            throw Violation(path, "Cannot verify a linked source")
+        }
         if file.hasDirectoryPath {
             if [".git", ".build", ".superpowers"].contains(file.lastPathComponent) { continue }
-            if try file.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == true {
-                throw Violation(file.lastPathComponent, "Cannot verify a linked source directory")
-            }
             try checkFiles(in: file, root: root)
             continue
         }
-        let path = String(file.path.dropFirst(root.path.count + 1))
         switch file.pathExtension {
-        case "swift": try SourcePolicy(path: path).check(String(contentsOf: file, encoding: .utf8))
+        case "swift":
+            let parent = String(path.dropLast(file.lastPathComponent.count + 1))
+            let suite = BuildPolicy.suites.contains { parent == "Tests/\($0)" }
+            guard path.hasPrefix("muzika/") || ((parent == "Scripts" || suite) && !file.lastPathComponent.hasPrefix(".")) else {
+                throw Violation(path, "Swift source is outside the checked modules")
+            }
+            try SourcePolicy(path: path).check(String(contentsOf: file, encoding: .utf8))
         case "py", "pyi":
             let source = try String(contentsOf: file, encoding: .utf8)
             if source.contains(/#\s*(?:type:\s*ignore|mypy:)/) {
@@ -292,7 +333,14 @@ func checkFiles(in directory: URL, root: URL) throws {
             }
         case "sh": try BuildPolicy.checkScript(String(contentsOf: file, encoding: .utf8), path: path)
         case "xcconfig": try BuildPolicy.checkConfiguration(String(contentsOf: file, encoding: .utf8), path: path)
-        default: break
+        case "pyw", "bash", "zsh":
+            throw Violation(path, "Use a checked source extension")
+        default:
+            let handle = try FileHandle(forReadingFrom: file)
+            defer { try? handle.close() }
+            if try handle.read(upToCount: 2) == Data("#!".utf8) {
+                throw Violation(path, "Unregistered executable script")
+            }
         }
     }
 }
@@ -306,8 +354,11 @@ func check(_ root: URL) throws {
             throw Violation(folder, "Missing source directory")
         }
     }
-    guard FileManager.default.fileExists(atPath: root.appending(path: "Scripts/check-tools.sh").path) else {
-        throw Violation("Scripts/check-tools.sh", "Missing tool checks")
+    let runners = BuildPolicy.suites.map { "Tests/\($0)/run.sh" }
+    for path in runners + ["Scripts/check-swift.sh", "Scripts/check-tools.sh"] {
+        guard FileManager.default.fileExists(atPath: root.appending(path: path).path) else {
+            throw Violation(path, "Missing checks")
+        }
     }
     try checkFiles(in: root, root: root)
 }

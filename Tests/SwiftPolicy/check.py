@@ -41,7 +41,7 @@ class SwiftPolicyTests(unittest.TestCase):
         (self.root / path).write_text(original.replace(old, new, 1))
 
     def test_runners_reject_before_compiling(self) -> None:
-        path = "Tests/Unapproved.swift"
+        path = "Tests/Architecture/Unapproved.swift"
         (self.root / path).write_text("nonisolated(unsafe) var counter = 0")
         for suite, arguments in (("Lyrics", ["--build-only"]), ("Architecture", ["--typecheck"]),
                                  ("Playback", ["--build-only"]), ("Performance", [str(self.root / "report")])):
@@ -53,7 +53,7 @@ class SwiftPolicyTests(unittest.TestCase):
 
     def test_baseline_and_harmless_text(self) -> None:
         self.verify()
-        (self.root / "Tests/Text.swift").write_text(
+        (self.root / "Tests/Architecture/Text.swift").write_text(
             'let example = #"@unchecked Sendable nonisolated(unsafe) @preconcurrency"#\n'
             '/* outer /* @preconcurrency */ @unchecked Sendable */\n')
         self.verify()
@@ -217,8 +217,8 @@ class SwiftPolicyTests(unittest.TestCase):
         self.verify(SPECTRUM)
 
     def test_same_count_different_file(self) -> None:
-        (self.root / "Tests/Moved.swift").write_text("final class SpectrumMailbox: @unchecked Sendable {}")
-        self.verify("Tests/Moved.swift")
+        (self.root / "Tests/Architecture/Moved.swift").write_text("final class SpectrumMailbox: @unchecked Sendable {}")
+        self.verify("Tests/Architecture/Moved.swift")
 
     def test_duplicate_and_nested_declarations(self) -> None:
         for declaration in ("final class SpectrumMailbox: @unchecked Sendable {}",
@@ -232,7 +232,7 @@ class SwiftPolicyTests(unittest.TestCase):
         self.verify(SPECTRUM)
 
     def test_forced_operations(self) -> None:
-        path = "Tests/Forced.swift"
+        path = "Tests/Architecture/Forced.swift"
         (self.root / path).write_text("let negated = try !predicate()")
         self.verify()
         for source in ("let value = try! load()", "let value = try! /* gap */ load()"):
@@ -241,7 +241,7 @@ class SwiftPolicyTests(unittest.TestCase):
                 self.verify(path)
 
     def test_optional_unwrapping(self) -> None:
-        path = "Tests/Forced.swift"
+        path = "Tests/Architecture/Forced.swift"
         (self.root / path).write_text('let message = "ok!"\nlet flag = !enabled && lhs != rhs')
         self.verify()
         for source in ("let value = item!", "var item: String!", "let item = value!.first",
@@ -252,7 +252,7 @@ class SwiftPolicyTests(unittest.TestCase):
                 self.verify(path)
 
     def test_forced_cast(self) -> None:
-        path = "Tests/Forced.swift"
+        path = "Tests/Architecture/Forced.swift"
         (self.root / path).write_text("let lines = result as! [String]")
         self.verify(path)
 
@@ -277,7 +277,7 @@ class SwiftPolicyTests(unittest.TestCase):
         self.verify(path)
 
     def test_application_and_test_exceptions(self) -> None:
-        for directory in ("muzika", "Tests"):
+        for directory in ("muzika", "Tests/Architecture"):
             path = directory + "/Extra.swift"
             for source in ("@unsafe func bypass() {}", "class C { unowned(unsafe) var object: C? }",
                            "let erased = unsafe unsafeBitCast(1, to: Double.self)", "let x = item.unsafelyUnwrapped",
@@ -298,6 +298,50 @@ class SwiftPolicyTests(unittest.TestCase):
         directory.mkdir()
         (directory / "Probe.py").write_text("#" + " mypy: disallow-untyped-defs=False\ndef fn(arg): return 1\n")
         self.verify("Tools/Probe.py")
+
+    def test_missing_policy_phase(self) -> None:
+        for before, after in (("alwaysOutOfDate = 1", "alwaysOutOfDate = 0"),
+                              ("buildPhases = (000000000000000000000015,", "buildPhases = ("),
+                              ("Scripts/check-swift.sh", "Scripts/other.sh")):
+            with self.subTest(before=before):
+                self.replace(PROJECT, before, after)
+                self.verify(PROJECT)
+
+    def test_detached_runners(self) -> None:
+        for suite in RUNNERS:
+            path = f"Tests/{suite}/run.sh"
+            command = 'bash "${root}/Scripts/check-swift.sh" ' + suite
+            for before, after in ((command, "true"), (command, command + " || true"),
+                                  ("set -euo pipefail", "set -u")):
+                with self.subTest(suite=suite, after=after):
+                    self.replace(path, before, after)
+                    self.verify(path)
+            shutil.copy(ROOT / path, self.root / path)
+
+    def test_disabled_analysis(self) -> None:
+        for path, target in (("Scripts/check-tools.sh", '"${scripts[@]}"'),
+                             ("Scripts/check-tools.sh", 'Scripts/check_types.py "$1/report" "${modules[@]}"'),
+                             ("Scripts/check-swift.sh", '"${scratch}/SwiftPolicy" "${root}"'),
+                             ("Scripts/check-swift.sh", '"${scratch}/SwiftPolicy" --types "${sources[@]}" < "${scratch}/bindings"')):
+            with self.subTest(target=target):
+                self.replace(path, target, target + " || true")
+                self.verify(path)
+            shutil.copy(ROOT / path, self.root / path)
+
+    def test_unchecked_sources(self) -> None:
+        for path, source in (("Tests/Lost.swift", "let value: Int = false"),
+                             ("Scripts/lost", "#!/bin/bash\necho $1"),
+                             ("Tests/lost.pyw", "def read(x): return x"),
+                             ("Tests/other.bash", "echo $1")):
+            with self.subTest(path=path):
+                (self.root / path).write_text(source)
+                self.verify(path)
+                (self.root / path).unlink()
+
+    def test_linked_source(self) -> None:
+        path = "Tests/linked.py"
+        (self.root / path).symlink_to(self.root / "Tests/Playback/stereo.py")
+        self.verify(path)
 
     def test_driver_overrides(self) -> None:
         for key, value in (("ADDITIONAL_SWIFT_DRIVER_FLAGS", "-Wwarning StrictMemorySafety"),
@@ -322,7 +366,7 @@ class SwiftPolicyTests(unittest.TestCase):
                 self.verify(PROJECT)
 
     def test_type_erasure(self) -> None:
-        path = "Tests/Boundary.swift"
+        path = "Tests/Architecture/Boundary.swift"
         (self.root / path).write_text('let message = "Any"\nlet error: (any Error)? = nil')
         self.verify()
         for source in ("var data: Any?", "typealias Hidden = [String: Any]", "let data = 1 as Any",
@@ -434,7 +478,7 @@ class SwiftPolicyTests(unittest.TestCase):
                 self.verify(path)
 
     def test_only_real_diagnostic_demotions_are_rejected(self) -> None:
-        (self.root / "Tests/Strict.swift").write_text(
+        (self.root / "Tests/Architecture/Strict.swift").write_text(
             '@diagnose(DeprecatedDeclaration, as: error, reason: "warning") func f() {}')
         self.verify()
 

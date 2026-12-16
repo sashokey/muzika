@@ -17,11 +17,11 @@ bash "${root}/Scripts/check-swift.sh" Performance
 scratch="$(mktemp -d "${TMPDIR:-/tmp}/muzika-performance.XXXXXXXX")"
 
 files=()
-find "${root}/muzika" -type f -name '*.swift' ! -name MuzikaApp.swift -print0 > "${scratch}/inputs"
+find "${root}/muzika" -type f -name '*.swift' ! -path "${root}/muzika/App/MuzikaApp.swift" -print0 > "${scratch}/inputs"
 while IFS= read -r -d "" file; do files+=("${file}"); done < "${scratch}/inputs"
 xcrun swiftc -swift-version 6 -warnings-as-errors -strict-concurrency=complete -strict-memory-safety -require-explicit-sendable -warn-implicit-overrides -enforce-exclusivity=checked -enable-upcoming-feature ExistentialAny -O -parse-as-library -target arm64-apple-macosx27.0 \
-    -Xfrontend -disable-sandbox -module-cache-path "${MUZIKA_PERFORMANCE_MODULE_CACHE:-${scratch}/module-cache}" \
-    "${root}/Tests/Performance/PerformanceProbe.swift" "${root}/Tests/Performance/HomeScrollCheck.swift" \
+    -module-cache-path "${MUZIKA_PERFORMANCE_MODULE_CACHE:-${scratch}/module-cache}" \
+    "${root}/Tests/Performance/"*.swift \
     "${files[@]}" -o "${scratch}/MuzikaPerformance"
 if [[ "${MUZIKA_PERFORMANCE_BUILD_ONLY:-0}" == 1 ]]; then
     printf '%s\n' "${scratch}"

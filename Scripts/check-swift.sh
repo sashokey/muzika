@@ -37,16 +37,22 @@ check_types() {
 
 check_types SwiftPolicy -I "${host}" "${root}"/Scripts/*.swift
 files=()
-find "${root}/muzika" -type f -name '*.swift' ! -name MuzikaApp.swift -print0 > "${scratch}/inputs"
+find "${root}/muzika" -type f -name '*.swift' ! -path "${root}/muzika/App/MuzikaApp.swift" -print0 > "${scratch}/inputs"
 while IFS= read -r -d "" file; do files+=("${file}"); done < "${scratch}/inputs"
+check_suite() {
+    local suite=$1
+    local sources=("${files[@]}" "${root}/Tests/${suite}/"*.swift)
+    if [[ "${suite}" == Playback ]]; then sources+=(-D MUZIKA_PLAYBACK_TESTS); fi
+    check_types Muzika -parse-as-library -target arm64-apple-macosx27.0 "${sources[@]}"
+}
+
 case "${1:-}" in
-    ""|--test) files+=("${root}/muzika/App/MuzikaApp.swift") ;;
-    Architecture|Lyrics|Performance|Playback)
-        files+=("${root}/Tests/$1/"*.swift)
-        if [[ "$1" == Playback ]]; then files+=(-D MUZIKA_PLAYBACK_TESTS); fi ;;
+    ""|--test)
+        check_types Muzika -parse-as-library -target arm64-apple-macosx27.0 "${files[@]}" "${root}/muzika/App/MuzikaApp.swift"
+        for suite in Architecture Lyrics Performance Playback; do check_suite "${suite}"; done ;;
+    Architecture|Lyrics|Performance|Playback) check_suite "$1" ;;
     *) exit 2 ;;
 esac
-check_types Muzika -parse-as-library -target arm64-apple-macosx27.0 "${files[@]}"
 if [[ "${1:-}" == --test ]]; then
     python3.15 -Werror -I "${root}/Tests/SwiftPolicy/check.py" "${scratch}/SwiftPolicy"
 fi
