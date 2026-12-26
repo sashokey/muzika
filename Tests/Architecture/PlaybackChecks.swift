@@ -19,6 +19,7 @@ enum PlaybackChecks {
             if !condition { failures.append(message) }
         }
         try await AudioConcurrencyChecks.run(fixtures.appending(path: "Excerpt.flac"))
+        try await checkShortGaplessPlayback(directory, check)
         try await checkRestoredQueueOrder(directory, check)
         try await checkManualNext(directory, check)
         try await checkSourceRemoval(directory, check)
@@ -343,6 +344,86 @@ enum PlaybackChecks {
         playback.reconcileLibrary()
         try await render(playback, until: 0.4)
         check(playback.audioInfoSpectrum().contains { $0 > 0 }, "Buffered silence survived file replacement, preserving date = \(preservingTime)")
+    }
+
+    private static func checkShortGaplessPlayback(_ root: URL, _ check: Check) async throws {
+        let cases: [[AVAudioFrameCount]] = [
+            [96], [96, 96], [96, 96, 96], [32, 32, 32],
+            [255, 256], [256, 256], [257, 256], [511, 96], [512, 96], [513, 96]
+        ]
+        for lengths in cases {
+            let segments = lengths.enumerated().map { index, length in
+                (1...Int(length)).map { Float(index * 1024 + $0) / 4096 }
+            }
+            let sources = try segments.enumerated().map { index, samples in
+                let url = root.appending(path: "short-\(index)-\(samples.count).wav")
+                try writeStereoWave(url, samples: samples)
+                return PlaybackSource(id: UUID(), url: url, stamp: nil, lease: nil)
+            }
+            let playback = try PCMPlayback(mode: .offline, primesSuccessor: true)
+            var played: [UUID: AVAudioFrameCount] = [:]
+            var transitions: [UUID] = []
+            var boundaries: [AVAudioFrameCount] = []
+            var ends = 0
+            var left: [Float] = []
+            var right: [Float] = []
+            playback.successor = { id, _ in
+                guard let index = sources.firstIndex(where: { $0.id == id }), index + 1 < sources.count else { return nil }
+                return sources[index + 1]
+            }
+            playback.onAdvance = { id, seconds in
+                played[id, default: 0] += AVAudioFrameCount((seconds * 48_000).rounded())
+            }
+            playback.onTransition = { id in
+                transitions.append(id)
+                boundaries.append(played.values.reduce(0, +))
+            }
+            playback.onEnd = { ends += 1 }
+            playback.begin(sources[0], position: 0, play: true)
+            let deadline = ContinuousClock.now + .seconds(2)
+            while ends == 0 && .now < deadline {
+                playback.poll()
+                if playback.readyForOfflineRender {
+                    let buffer = try playback.render(128)
+                    guard buffer.stride == 1, buffer.format.channelCount == 2,
+                          case let .float(first) = unsafe buffer.channelData(0),
+                          case let .float(second) = unsafe buffer.channelData(1) else {
+                        throw PCMStreamError.unsupportedFormat
+                    }
+                    for frame in 0..<Int(buffer.frameLength) {
+                        left.append(first[frame])
+                        right.append(second[frame])
+                    }
+                } else {
+                    await Task.yield()
+                }
+            }
+            playback.poll()
+            let expected = segments.flatMap { $0 }
+            let expectedBoundaries = lengths.indices.dropFirst().map { lengths.prefix($0).reduce(0, +) }
+            check(left == expected && right == expected.map(-), "Gapless \(lengths) changed the PCM sequence")
+            check(sources.map { played[$0.id] ?? 0 } == lengths, "Gapless \(lengths) reported incorrect progress")
+            check(boundaries == expectedBoundaries, "Gapless \(lengths) transitioned at frames \(boundaries)")
+            check(transitions == sources.dropFirst().map(\.id) && ends == 1 && !playback.isRendering,
+                  "Gapless \(lengths) reported \(transitions.count) transitions and \(ends) ends")
+        }
+    }
+
+    private static func writeStereoWave(_ url: URL, samples: [Float]) throws {
+        let buffer = try PCMStreamFormat.buffer(frames: AVAudioFrameCount(samples.count))
+        buffer.frameLength = buffer.frameCapacity
+        guard let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000, channels: 2, interleaved: true),
+              buffer.stride == 1, buffer.format.channelCount == 2, let channels = unsafe buffer.floatChannelData else {
+            throw PCMStreamError.unsupportedFormat
+        }
+        var left = unsafe MutableSpan(_unsafeStart: channels[0], count: samples.count)
+        var right = unsafe MutableSpan(_unsafeStart: channels[1], count: samples.count)
+        for frame in samples.indices {
+            left[frame] = samples[frame]
+            right[frame] = -samples[frame]
+        }
+        let file = try AVAudioFile(forWriting: url, settings: format.settings)
+        try file.write(from: buffer)
     }
 
     private static func writeWave(_ url: URL, amplitude: Float) throws {

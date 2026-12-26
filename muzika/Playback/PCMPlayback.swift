@@ -237,15 +237,22 @@ final class PCMPlayback: PlaybackTransport {
         return min(scheduledFrame, max(reportedFrame, completedFrame, outputStartFrame + sample))
     }
 
-    var readyForOfflineRender: Bool {
-        player?.isPlaying == true && (streamEnded || scheduledFrame - renderedFrame >= 512 ||
-                                      (!primesSuccessor && segments.last?.finalFrame != nil))
+    private var pendingOfflineFrames: AVAudioFrameCount {
+        AVAudioFrameCount(clamping: scheduledFrame - renderedFrame)
     }
 
-    func render(_ frameCount: AVAudioFrameCount) throws -> AVAudioPCMBuffer {
-        guard let engine, mode == .offline, frameCount <= engine.manualRenderingMaximumFrameCount else {
+    var readyForOfflineRender: Bool {
+        guard player?.isPlaying == true else { return false }
+        let pending = pendingOfflineFrames
+        let mustDrain = segments.last?.finalFrame != nil && (!primesSuccessor || segments.count > 1)
+        return pending > 0 && (pending >= 512 || streamEnded || mustDrain)
+    }
+
+    func render(_ maximumFrames: AVAudioFrameCount) throws -> AVAudioPCMBuffer {
+        guard let engine, mode == .offline, maximumFrames <= engine.manualRenderingMaximumFrameCount else {
             throw PCMStreamError.unsupportedFormat
         }
+        let frameCount = min(maximumFrames, pendingOfflineFrames)
         let buffer = try PCMStreamFormat.buffer(frames: frameCount)
         _ = try engine.renderOffline(frameCount, to: buffer)
         return buffer
