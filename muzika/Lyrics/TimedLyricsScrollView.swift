@@ -28,6 +28,7 @@ struct TimedLyricsConfiguration {
 final class TimedLyricsScrollView: NSScrollView {
     private let canvas = LyricsCanvas()
     private let tiles = CALayer()
+    private let presentation: @MainActor (CALayer) -> CALayer?
     private let countdown = LyricsCountdownLayer()
     private var configuration: TimedLyricsConfiguration?
     private var geometry: LyricsScrollGeometry?
@@ -75,7 +76,12 @@ final class TimedLyricsScrollView: NSScrollView {
         let staggered: Bool
     }
 
-    override init(frame frameRect: NSRect) {
+    override convenience init(frame frameRect: NSRect) {
+        self.init(frame: frameRect, presentation: { $0.presentation() })
+    }
+
+    init(frame frameRect: NSRect, presentation: @escaping @MainActor (CALayer) -> CALayer?) {
+        self.presentation = presentation
         super.init(frame: frameRect)
         drawsBackground = false
         hasVerticalScroller = false
@@ -566,7 +572,7 @@ final class TimedLyricsScrollView: NSScrollView {
         let step = min(abs(distance) * 0.10, 5) * CGFloat(direction)
         for (index, row) in rowLayers {
             let lag = min(max((index - anchor) * direction, 0), 4)
-            let start = row.layer.presentation()?.transform.m42 ?? 0
+            let start = presentation(row.layer)?.transform.m42 ?? 0
             guard lag > 0 || start != 0 else { continue }
             let animation = CAKeyframeAnimation(keyPath: "transform.translation.y")
             animation.values = [start, step * CGFloat(lag), 0]
@@ -591,7 +597,7 @@ final class TimedLyricsScrollView: NSScrollView {
 
     private var displayedTranslation: CGFloat {
         guard motion != nil else { return 0 }
-        return tiles.presentation()?.transform.m42 ?? 0
+        return presentation(tiles)?.transform.m42 ?? 0
     }
 
     private func stopMotion(keepingPosition: Bool) {
@@ -691,12 +697,20 @@ final class TimedLyricsScrollView: NSScrollView {
         fillingRow?.paintLineFill(at: now)
     }
 
+    private var rowsMoveIndividually: Bool {
+        gapExitID != nil || motion?.staggered == true
+    }
+
+    private func displayedFrame(of row: LyricsRowLayer) -> CGRect {
+        presentation(row.layer)?.frame ?? row.layer.frame
+    }
+
     fileprivate func row(at point: CGPoint) -> Int? {
         guard let geometry, let typography = measuredTypography, let configuration else { return nil }
         let x = (canvas.bounds.width - typography.containerWidth) / 2 + typography.horizontalInset
         let localPoint = CGPoint(x: point.x, y: point.y - displayedTranslation)
-        let row = if gapExitID != nil || motion?.staggered == true {
-            rowLayers.first { ($0.value.layer.presentation()?.frame ?? $0.value.layer.frame).contains(localPoint) }?.key
+        let row = if rowsMoveIndividually {
+            rowLayers.first { displayedFrame(of: $0.value).contains(localPoint) }?.key
         } else {
             geometry.row(at: localPoint.y, gapBefore: gapIndex)
         }
@@ -766,7 +780,7 @@ final class TimedLyricsScrollView: NSScrollView {
         if let index, blockHeights.indices.contains(index), let row = configuration?.document.lines[index] {
             let height = blockHeights[index].reduce(0, +) + CGFloat(max(0, blockHeights[index].count - 1)) * typography.auxiliarySpacing
             let indent: CGFloat = row.isBackground ? 16 : 0
-            let presentedY = gapExitID == nil ? nil : rowLayers[index]?.layer.presentation()?.frame.minY
+            let presentedY = rowsMoveIndividually ? rowLayers[index].map { displayedFrame(of: $0).minY } : nil
             frame = CGRect(x: x + indent, y: presentedY ?? geometry.y(forRow: index, gapBefore: gapIndex),
                            width: max(1, typography.textWidth - indent), height: height)
         } else if let gapIndex {

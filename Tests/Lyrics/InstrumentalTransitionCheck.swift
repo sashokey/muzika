@@ -40,6 +40,11 @@ private struct InstrumentalTransitionCheck {
         try checkSequentialTiming()
         try checkMixedParallelTiming()
         try await checkLoading()
+        for stagger in [false, true] {
+            try await checkAnimatedTargets(stagger: stagger, reduceMotion: false)
+            try await checkAnimatedTargets(stagger: stagger, reduceMotion: true)
+        }
+        try await checkAnimatedTargets(stagger: true, reduceMotion: false, upperEdge: true)
         let rect = CGRect(x: 0, y: 0, width: 460, height: 400)
         let window = CheckPanel(contentRect: rect, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
         try await checkReplacedDocument(in: window, frame: rect)
@@ -244,6 +249,81 @@ private struct InstrumentalTransitionCheck {
         try await checkUntimedScroll()
     }
 
+    private func checkAnimatedTargets(stagger: Bool, reduceMotion: Bool, upperEdge: Bool = false) async throws {
+        let frame = CGRect(x: 0, y: 0, width: 460, height: 640)
+        let window = CheckPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
+        @MainActor final class Presentation {
+            var layers: [ObjectIdentifier: CALayer] = [:]
+        }
+        let presented = Presentation()
+        let view = TimedLyricsScrollView(frame: frame, presentation: { presented.layers[ObjectIdentifier($0)] })
+        window.contentView = view
+        defer { view.stop(); window.contentView = nil }
+        let canvas = try require(view.documentView, "Missing lyrics canvas")
+        let starts: [Double] = stagger ? [0, 1, 2, 3, 4, 5, 6, 7] : [0, 5, 6, 7]
+        let document = LyricsDocument(lines: starts.enumerated().map { index, start in
+            LyricsLine(id: index, text: "Row \(index)", start: start, end: start + 1)
+        })
+        var seeks: [Double] = []
+        func apply(_ time: Double, reduced: Bool = false) {
+            view.configure(TimedLyricsConfiguration(
+                document: document, position: { time }, pausedPosition: nil, playing: true, offset: 0,
+                textSize: 1.4, blur: false, reduceMotion: reduced, topOverflow: 0, seek: { seeks.append($0) }
+            ))
+            view.layoutSubtreeIfNeeded()
+        }
+        apply(starts[1] - 0.02)
+        let tiles = try require(canvas.layer?.sublayers?.first, "Missing lyrics layers")
+        func rows() -> [CALayer] {
+            (tiles.sublayers ?? []).filter { $0.bounds.width == 416 }.sorted { $0.frame.minY < $1.frame.minY }
+        }
+        let deadline = ContinuousClock.now + .seconds(2)
+        while rows().count < starts.count && .now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+        try expect(rows().count == starts.count, "Missing rows before the transition")
+        CATransaction.begin()
+        defer { CATransaction.commit() }
+        apply(starts[1] + 0.02)
+        let index = stagger ? 5 : 0
+        let row = rows()[index]
+        let animation = stagger ? "lyrics-row-stagger" : "lyrics-gap-position"
+        try expect(row.animation(forKey: animation) != nil && tiles.animation(forKey: "lyrics-scroll") != nil,
+                   "Missing row or container motion for \(animation)")
+        let items = try require(canvas.accessibilityChildren() as? [NSAccessibilityElement], "Missing accessibility rows")
+        let button = try require(items.first { $0.accessibilityLabel() == "Row \(index)" }, "Missing animated button")
+        func buttonFrame() -> CGRect {
+            canvas.convert(window.convertFromScreen(button.accessibilityFrame()), from: nil)
+        }
+        let common: CGFloat = -31
+        let shifts: [CGFloat] = stagger ? [0, 0, 5, 10, 15, 20, 20, 20] : [-18, 0, 0, 0]
+        let shift = shifts[index]
+        let container = CALayer()
+        container.transform = CATransform3DMakeTranslation(0, common, 0)
+        presented.layers[ObjectIdentifier(tiles)] = container
+        try expect(abs(buttonFrame().minY - row.frame.minY - common) < 0.01, "Missing model frame fallback")
+        for (model, offset) in zip(rows(), shifts) {
+            let moving = CALayer()
+            moving.frame = model.frame.offsetBy(dx: 0, dy: offset)
+            presented.layers[ObjectIdentifier(model)] = moving
+        }
+        if reduceMotion { apply(starts[1] + 0.02, reduced: true) }
+        let expected = row.frame.offsetBy(dx: 0, dy: reduceMotion ? 0 : common + shift)
+        let hitY = stagger && !upperEdge ? expected.maxY - 1 : expected.minY + 1
+        let point = canvas.convert(CGPoint(x: expected.midX, y: hitY), to: nil)
+        let accessible = buttonFrame()
+        canvas.mouseDown(with: try mouse(.leftMouseDown, at: point))
+        canvas.mouseUp(with: try mouse(.leftMouseUp, at: point))
+        try expect(seeks == [starts[index]], "\(animation) missed the displayed row")
+        try expect(abs(accessible.minY - expected.minY) < 0.01 && abs(accessible.minX - expected.minX) < 0.01 &&
+                   accessible.size == expected.size,
+                   "\(animation) placed the button at \(accessible) instead of \(expected), reduced = \(reduceMotion)")
+    }
+
+    private func mouse(_ type: NSEvent.EventType, at point: NSPoint) throws -> NSEvent {
+        try require(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0,
+                                       windowNumber: 0, context: nil, eventNumber: 1, clickCount: 1,
+                                       pressure: type == .leftMouseDown ? 1 : 0), "Missing lyric mouse event")
+    }
+
     private func checkReplacedDocument(in window: CheckPanel, frame: CGRect) async throws {
         let view = TimedLyricsScrollView(frame: frame)
         defer { view.stop(); window.contentView = nil }
@@ -294,19 +374,14 @@ private struct InstrumentalTransitionCheck {
             let row = try await laidOutItem()
             let bounds = window.convertFromScreen(row.accessibilityFrame())
             let point = NSPoint(x: bounds.midX, y: bounds.midY)
-            func mouse(_ type: NSEvent.EventType) throws -> NSEvent {
-                try require(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0,
-                                               windowNumber: 0, context: nil, eventNumber: 1, clickCount: 1,
-                                               pressure: type == .leftMouseDown ? 1 : 0), "Missing lyric mouse event")
-            }
             seeks.removeAll()
             try expect(!old.accessibilityPerformPress() && seeks.isEmpty, "Returning to the first document revived a button")
-            canvas.mouseDown(with: try mouse(.leftMouseDown))
+            canvas.mouseDown(with: try mouse(.leftMouseDown, at: point))
             if replacements > 0 { show("B", start: 2, time: 2) }
             if replacements != 1 { show("A", start: 1, time: 1) }
             let target = try await laidOutItem()
             try expect(window.convertFromScreen(target.accessibilityFrame()).contains(point), "The target row moved")
-            canvas.mouseUp(with: try mouse(.leftMouseUp))
+            canvas.mouseUp(with: try mouse(.leftMouseUp, at: point))
             try expect(seeks == (replacements == 0 ? [1] : []), "Unexpected seek after \(replacements) replacements")
         }
     }
