@@ -19,6 +19,7 @@ enum PlaybackChecks {
             if !condition { failures.append(message) }
         }
         try await AudioConcurrencyChecks.run(fixtures.appending(path: "Excerpt.flac"))
+        try await checkRestoredQueueOrder(directory, check)
         try await checkManualNext(directory, check)
         try await checkSourceRemoval(directory, check)
         try await checkReplay(directory, check)
@@ -46,6 +47,44 @@ enum PlaybackChecks {
         await library.addSource(folder)
         ArchitectureCheck.require(library.tracks.count == count, "Missing playback fixtures in \(name)")
         return library
+    }
+
+    private static func checkRestoredQueueOrder(_ root: URL, _ check: Check) async throws {
+        let library = try await makeLibrary(root, "queue-order", count: 2)
+        let first = PlaybackQueue.SavedEntry(id: UUID(), trackID: library.tracks[0].id)
+        let second = PlaybackQueue.SavedEntry(id: UUID(), trackID: library.tracks[1].id)
+        let repeated = PlaybackQueue.SavedEntry(id: UUID(), trackID: first.trackID)
+        let missing = PlaybackQueue.SavedEntry(id: UUID(), trackID: "missing")
+        let collision = PlaybackQueue.SavedEntry(id: first.id, trackID: second.trackID)
+
+        func restore(_ entries: [PlaybackQueue.SavedEntry], _ order: [UUID]) throws -> PlaybackController {
+            let defaults = MemoryDefaults()
+            let session = PlaybackQueue.Session(entries: entries, originalOrder: order, current: first.id, position: 1)
+            defaults.set(try JSONEncoder().encode(session), forKey: "muzika.playback.session.v1")
+            let playback = PlaybackController(library: library, defaults: defaults, mode: .offline)
+            playback.shuffle = true
+            playback.restore()
+            return playback
+        }
+
+        for order in [[first.id], [first.id, first.id]] {
+            let duplicate = try restore([first, collision], order)
+            check(duplicate.queue.isEmpty && duplicate.current == nil, "Restored two occurrences with the same UUID")
+        }
+        let invalidOrders = [
+            [first.id, first.id], [first.id], [first.id, missing.id],
+            [first.id, second.id, first.id], [first.id, second.id, missing.id]
+        ]
+        for order in invalidOrders {
+            let invalid = try restore([first, second], order)
+            check(invalid.queue.isEmpty && invalid.current == nil, "Restored an invalid original order: \(order)")
+        }
+
+        let playback = try restore([first, repeated, missing, second], [missing.id, first.id, second.id, repeated.id])
+        check(playback.queue.map(\.id) == [first.id, repeated.id, second.id], "Restoration lost a repeated track")
+        playback.shuffle = false
+        check(playback.queue.map(\.id) == [first.id, second.id, repeated.id] && playback.currentEntryID == first.id &&
+              playback.position == 1, "Disabling shuffle changed the selection or lost the original order")
     }
 
     private static func render(_ playback: PlaybackController, until seconds: Double = .infinity) async throws {

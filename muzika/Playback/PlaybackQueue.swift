@@ -171,11 +171,14 @@ nonisolated struct PlaybackQueue {
     }
 
     static func restore(_ session: Session, using tracks: [AudioTrack.ID: AudioTrack]) -> Restoration? {
+        let ids = Set(session.entries.lazy.map(\.id))
+        guard ids.count == session.entries.count, session.originalOrder.count == ids.count,
+              Set(session.originalOrder) == ids else { return nil }
         let entries: [QueueEntry] = session.entries.compactMap { saved in
             guard let track = tracks[saved.trackID] else { return nil }
             return QueueEntry(id: saved.id, track: track)
         }
-        let byID = Dictionary(entries.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let byID = Dictionary(uniqueKeysWithValues: entries.map { ($0.id, $0) })
         let savedIndex = session.entries.firstIndex { $0.id == session.current } ?? 0
         let following = session.entries.dropFirst(savedIndex + 1).lazy.compactMap { byID[$0.id] }.first
         guard let entry = byID[session.current] ?? following ?? entries.first else { return nil }
