@@ -42,6 +42,7 @@ final class TimedLyricsScrollView: NSScrollView {
     private var layoutViewportHeight: CGFloat?
     private var layoutOverflow: CGFloat?
     private var hover: Int?
+    fileprivate private(set) var documentRevision: UInt64 = 0
     private var accessibilityRows: [LyricsAccessibilityRow]?
     private var accessibilityCountdown: LyricsAccessibilityRow?
     private var time = -Double.greatestFiniteMagnitude
@@ -112,8 +113,7 @@ final class TimedLyricsScrollView: NSScrollView {
             layoutViewportHeight = nil
             geometry = nil
             blockHeights = []
-            accessibilityRows = nil
-            accessibilityCountdown = nil
+            resetDocumentInteractions()
             focus = nil
             time = -Double.greatestFiniteMagnitude
             accentPosition = nil
@@ -205,6 +205,14 @@ final class TimedLyricsScrollView: NSScrollView {
         layoutTask = nil
         requestedTypography = measuredTypography
         configuration = nil
+        resetDocumentInteractions()
+    }
+
+    private func resetDocumentInteractions() {
+        documentRevision &+= 1
+        canvas.cancelPress()
+        accessibilityRows = nil
+        accessibilityCountdown = nil
     }
 
     private func updateDeviceScale() {
@@ -812,6 +820,10 @@ private final class LyricsCanvas: NSView {
         pressed = owner?.row(at: convert(event.locationInWindow, from: nil))
     }
 
+    func cancelPress() {
+        pressed = nil
+    }
+
     override func mouseUp(with event: NSEvent) {
         defer { pressed = nil }
         if let pressed, pressed == owner?.row(at: convert(event.locationInWindow, from: nil)) {
@@ -825,12 +837,19 @@ private final class LyricsCanvas: NSView {
 
 @MainActor
 private final class LyricsAccessibilityContent: Sendable {
-    private weak var owner: TimedLyricsScrollView?
+    private weak var view: TimedLyricsScrollView?
+    private let documentRevision: UInt64
     private let row: Int?
 
     init(owner: TimedLyricsScrollView, row: Int?) {
-        self.owner = owner
+        view = owner
+        documentRevision = owner.documentRevision
         self.row = row
+    }
+
+    private var owner: TimedLyricsScrollView? {
+        guard let view, view.documentRevision == documentRevision else { return nil }
+        return view
     }
 
     var frame: CGRect { owner?.accessibilityFrame(row: row) ?? .zero }

@@ -42,6 +42,7 @@ private struct InstrumentalTransitionCheck {
         try await checkLoading()
         let rect = CGRect(x: 0, y: 0, width: 460, height: 400)
         let window = CheckPanel(contentRect: rect, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
+        try await checkReplacedDocument(in: window, frame: rect)
         let view = TimedLyricsScrollView(frame: rect)
         window.contentView = view
         defer { view.stop(); window.contentView = nil }
@@ -240,6 +241,73 @@ private struct InstrumentalTransitionCheck {
         try await checkPlaybackClock(view, in: window, lyrics: phrases)
         try checkCenteredInsets()
         try await checkUntimedScroll()
+    }
+
+    private func checkReplacedDocument(in window: CheckPanel, frame: CGRect) async throws {
+        let view = TimedLyricsScrollView(frame: frame)
+        defer { view.stop(); window.contentView = nil }
+        let canvas = try require(view.documentView, "Missing lyrics canvas")
+        var seeks: [Double] = []
+        func show(_ text: String, start: Double, time: Double) {
+            let document = LyricsDocument(lines: [LyricsLine(id: 0, text: text, start: start, end: start + 1)])
+            view.configure(TimedLyricsConfiguration(
+                document: document, position: { time }, pausedPosition: time, playing: false, offset: 0,
+                textSize: 1, blur: false, reduceMotion: true, topOverflow: 0, seek: { seeks.append($0) }
+            ))
+            view.layoutSubtreeIfNeeded()
+        }
+        func firstItem() throws -> NSAccessibilityElement {
+            let items = canvas.accessibilityChildren() as? [NSAccessibilityElement]
+            return try require(items?.first, "Missing accessible lyric")
+        }
+        func laidOutItem() async throws -> NSAccessibilityElement {
+            let deadline = ContinuousClock.now + .seconds(2)
+            while .now < deadline {
+                let item = try firstItem()
+                if !item.accessibilityFrame().isEmpty { return item }
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            throw Failure(description: "Missing accessible lyric frame")
+        }
+
+        show("A", start: 1, time: 1)
+        let old = try firstItem()
+        show("B", start: 8, time: 8)
+        try expect(!old.accessibilityPerformPress() && seeks.isEmpty, "A stale button sought into the replacement lyrics")
+        window.contentView = view
+        let current = try await laidOutItem()
+        try expect(current.isAccessibilitySelected() && !old.isAccessibilitySelected() && old.accessibilityFrame() == .zero,
+                   "A stale lyric borrowed the replacement's selection or frame")
+        show("B", start: 8, time: 8.5)
+        try expect(current.accessibilityPerformPress() && seeks == [8], "Updating time invalidated the current button")
+        show("B", start: 8, time: 0)
+        let countdown = try await laidOutItem()
+        try expect(countdown.accessibilityValue() != nil, "Missing accessible countdown")
+        show("C", start: 9, time: 0)
+        let nextCountdown = try await laidOutItem()
+        try expect(nextCountdown.accessibilityValue() != nil && countdown.accessibilityValue() == nil &&
+                   countdown.accessibilityFrame() == .zero, "An old countdown described a different gap")
+
+        for replacements in [0, 1, 2] {
+            show("A", start: 1, time: 1)
+            let row = try await laidOutItem()
+            let bounds = window.convertFromScreen(row.accessibilityFrame())
+            let point = NSPoint(x: bounds.midX, y: bounds.midY)
+            func mouse(_ type: NSEvent.EventType) throws -> NSEvent {
+                try require(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0,
+                                               windowNumber: 0, context: nil, eventNumber: 1, clickCount: 1,
+                                               pressure: type == .leftMouseDown ? 1 : 0), "Missing lyric mouse event")
+            }
+            seeks.removeAll()
+            try expect(!old.accessibilityPerformPress() && seeks.isEmpty, "Returning to the first document revived a button")
+            canvas.mouseDown(with: try mouse(.leftMouseDown))
+            if replacements > 0 { show("B", start: 2, time: 2) }
+            if replacements != 1 { show("A", start: 1, time: 1) }
+            let target = try await laidOutItem()
+            try expect(window.convertFromScreen(target.accessibilityFrame()).contains(point), "The target row moved")
+            canvas.mouseUp(with: try mouse(.leftMouseUp))
+            try expect(seeks == (replacements == 0 ? [1] : []), "Unexpected seek after \(replacements) replacements")
+        }
     }
 
     private func checkPlaybackClock(_ view: TimedLyricsScrollView, in window: CheckPanel, lyrics: LyricsDocument) async throws {
