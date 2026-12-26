@@ -44,12 +44,47 @@ class SwiftPolicyTests(unittest.TestCase):
         path = "Tests/Architecture/Unapproved.swift"
         (self.root / path).write_text("nonisolated(unsafe) var counter = 0")
         for suite, arguments in (("Lyrics", ["--build-only"]), ("Architecture", ["--typecheck"]),
-                                 ("Playback", ["--build-only"]), ("Performance", [str(self.root / "report")])):
+                                 ("Playback", ["--build-only"]), ("Performance", ["--build-only"])):
             runner = self.root / "Tests" / suite / "run.sh"
-            result = subprocess.run(["bash", runner, *arguments], capture_output=True, text=True,
-                                    env={**os.environ, "MUZIKA_PERFORMANCE_BUILD_ONLY": "1"})
+            result = subprocess.run(["bash", runner, *arguments], capture_output=True, text=True)
             self.assertNotEqual(result.returncode, 0, suite)
             self.assertIn(path, result.stderr, suite)
+
+    def test_runner_overrides_cannot_select_partial_runs(self) -> None:
+        (self.root / "Scripts/check-swift.sh").write_text("exit 72\n")
+        for suite, variable, value in (
+            ("Performance", "MUZIKA_PERFORMANCE_ACTIONS", "navigate.home"),
+            ("Performance", "MUZIKA_PERFORMANCE_BUILD_ONLY", "1"),
+            ("Playback", "MUZIKA_PLAYBACK_REVIEW_ONLY", "1"),
+            ("Playback", "MUZIKA_PLAYBACK_CHARACTERIZE_BASELINE", "1"),
+        ):
+            with self.subTest(variable=variable):
+                runner = self.root / "Tests" / suite / "run.sh"
+                arguments = [str(self.root / "report")] if suite == "Performance" else ["--fixtures"]
+                result = subprocess.run(["bash", runner, *arguments], capture_output=True, text=True,
+                                        env={**os.environ, variable: value}, timeout=5)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn("environment", result.stderr)
+                self.assertFalse((self.root / "report").exists())
+
+    def test_runner_modes_are_explicit(self) -> None:
+        (self.root / "Scripts/check-swift.sh").write_text("exit 72\n")
+        for suite, args in (
+            ("Architecture", ["--typechek"]),
+            ("Architecture", ["--typecheck", "extra"]),
+            ("Performance", ["--build-only", "extra"]),
+            ("Performance", [str(self.root / "report"), "partial"]),
+            ("Performance", [str(self.root / "report"), ""]),
+            ("Playback", [""]),
+            ("Playback", ["--fixtures", "extra"]),
+            ("Playback", ["transport"]),
+            ("Lyrics", [""]),
+            ("Architecture", [""]),
+        ):
+            with self.subTest(suite=suite, args=args):
+                runner = self.root / "Tests" / suite / "run.sh"
+                result = subprocess.run(["bash", runner, *args], capture_output=True, text=True, timeout=5)
+                self.assertEqual(result.returncode, 2, result.stderr)
 
     def test_baseline_and_harmless_text(self) -> None:
         self.verify()

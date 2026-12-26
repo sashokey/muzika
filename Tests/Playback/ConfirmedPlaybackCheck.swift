@@ -76,9 +76,12 @@ private enum ConfirmedPlaybackCheck {
     }
 
     struct Verified {
+        let scenario: PlaybackScenario
+
         @MainActor
-        init(_ condition: Bool, _ message: String) throws {
+        init(_ scenario: PlaybackScenario, _ condition: Bool, _ message: String) throws {
             try require(condition, message)
+            self.scenario = scenario
         }
     }
 
@@ -124,15 +127,20 @@ private enum ConfirmedPlaybackCheck {
     static func main() async {
         do {
             let args = CommandLine.arguments
-            try await run(fullURL: URL(filePath: args[1]), excerptURL: URL(filePath: args[2]),
-                          report: URL(filePath: args[3]), state: URL(filePath: args[4]))
+            try require(args.count == 5, "Expected two playback fixtures, a report directory and a state directory")
+            let completed = try await run(
+                fullURL: URL(filePath: args[1]), excerptURL: URL(filePath: args[2]),
+                report: URL(filePath: args[3]), state: URL(filePath: args[4])
+            )
+            try require(PlaybackScenario.isComplete(completed.map(\.scenario)), "Incomplete playback run")
+            print("Confirmed playback checks passed")
         } catch {
             FileHandle.standardError.write(Data("FAIL: \(error.localizedDescription)\n".utf8))
             exit(1)
         }
     }
 
-    static func run(fullURL: URL, excerptURL: URL, report: URL, state: URL) async throws {
+    static func run(fullURL: URL, excerptURL: URL, report: URL, state: URL) async throws -> [Verified] {
         let full = try track(fullURL)
         let excerpt = try track(excerptURL)
         try require((1...4).contains(excerpt.duration), "The boundary clip must last 1–4 seconds")
@@ -140,28 +148,30 @@ private enum ConfirmedPlaybackCheck {
         let corruptURL = state.appending(path: "unreadable-audio.flac")
         try Data("Not an audio file".utf8).write(to: corruptURL, options: .withoutOverwriting)
         let corrupt = makeTrack(corruptURL, duration: 2, sampleRate: 44_100, channels: 2)
-        let reviewOnly = ProcessInfo.processInfo.environment["MUZIKA_PLAYBACK_REVIEW_ONLY"] == "1"
-        if reviewOnly {
-            try await reviewPlaybackBoundaries(excerpt, full: full, corrupt: corrupt, highRate: formats.highRate, state: state)
-            return
-        }
-        let baseline = ProcessInfo.processInfo.environment["MUZIKA_PLAYBACK_CHARACTERIZE_BASELINE"] == "1"
-        if baseline { try await verifyFormats(excerpt, formats: formats.tracks, state: state, baseline: true) }
-        try await gaplessPolicyUsesOnePCMTransport(full, state: state)
-        if !baseline { try await verifyFormats(excerpt, formats: formats.tracks, state: state, baseline: false) }
+        var completed = [Verified]()
+        completed.append(try await gaplessPolicyUsesOnePCMTransport(full, state: state))
+        let expected = PlaybackFormatCase.required(excerpt: excerpt, formats: formats.tracks)
+        let rendered = try await verifyFormats(excerpt, formats: formats.tracks, state: state)
+        completed.append(try Verified(.formats, rendered == expected, "Incomplete playback format combinations"))
         for gapless in [true, false] {
-            try await successorIsSubmittedAfterDrainWhenDisabled(excerpt, full: full, gapless: gapless, state: state)
-            try await shortAndEmptyTailAdvanceOnce(excerpt, full: full, gapless: gapless, state: state)
-            try await repeatOffStopsAtFinalEOF(excerpt, gapless: gapless, state: state)
-            try await queuedSuccessorChangesHonorTheCurrentQueue(excerpt, full: full, corrupt: corrupt,
-                                                                gapless: gapless, state: state)
+            completed.append(try await successorIsSubmittedAfterDrainWhenDisabled(
+                excerpt, full: full, gapless: gapless, state: state
+            ))
+            completed.append(try await shortAndEmptyTailAdvanceOnce(excerpt, full: full, gapless: gapless, state: state))
+            completed.append(try await repeatOffStopsAtFinalEOF(excerpt, gapless: gapless, state: state))
+            completed.append(try await queuedSuccessorChangesHonorTheCurrentQueue(
+                excerpt, full: full, corrupt: corrupt, gapless: gapless, state: state
+            ))
         }
-        _ = try await compatibilityHandoff(excerpt, highRate: formats.highRate, state: state)
-        try await reviewPlaybackBoundaries(excerpt, full: full, corrupt: corrupt, highRate: formats.highRate, state: state)
-        print("Confirmed playback checks passed")
+        completed.append(try await compatibilityHandoff(excerpt, highRate: formats.highRate, state: state))
+        completed += try await reviewPlaybackBoundaries(
+            excerpt, full: full, corrupt: corrupt, highRate: formats.highRate, state: state
+        )
+        return completed
     }
 
-    static func gaplessPolicyUsesOnePCMTransport(_ full: AudioTrack, state: URL) async throws {
+    static func gaplessPolicyUsesOnePCMTransport(_ full: AudioTrack, state: URL) async throws -> Verified {
+        var modes = [Bool]()
         for gapless in [true, false] {
             let fixture = try makeFixture(in: state, gapless: gapless)
             let playback = fixture.playback
@@ -179,11 +189,13 @@ private enum ConfirmedPlaybackCheck {
             playback.togglePlayback()
             try await wait("resuming from the seek") { playback.livePosition > 8.32 }
             try require(playback.currentEntryID == occurrence && fixture.starts.count == 1, "Seek duplicated track start")
+            modes.append(playback.gapless)
         }
+        return try Verified(.transport, modes == [true, false], "Missing gapless transport mode")
     }
 
     static func successorIsSubmittedAfterDrainWhenDisabled(_ excerpt: AudioTrack, full: AudioTrack,
-                                                            gapless: Bool, state: URL) async throws {
+                                                            gapless: Bool, state: URL) async throws -> Verified {
         let fixture = try makeFixture(in: state, gapless: gapless)
         let playback = fixture.playback
         defer { playback.dismiss() }
@@ -211,12 +223,16 @@ private enum ConfirmedPlaybackCheck {
         try await wait("first presented successor frames") { fixture.starts.last == next }
         try require(fixture.starts == [first, next], "Boundary repeated or missed an occurrence start")
         playback.flush()
-        try require(fixture.history.events.filter(\.started).count == 2, "Boundary repeated or missed a history start")
+        let verified = try Verified(gapless ? .primedSubmission : .drainedSubmission,
+                                    fixture.history.events.filter(\.started).count == 2,
+                                    "Boundary repeated or missed a history start")
         print("Gapless \(gapless): last frame \(final - 1), successor starts \(submission.start), prior completion \(submission.completedFrame ?? -1)")
+        return verified
     }
 
     static func shortAndEmptyTailAdvanceOnce(_ excerpt: AudioTrack, full: AudioTrack,
-                                               gapless: Bool, state: URL) async throws {
+                                               gapless: Bool, state: URL) async throws -> Verified {
+        var tails = [Double]()
         for tail in [0.12, 0] {
             let fixture = try makeFixture(in: state, gapless: gapless)
             let playback = fixture.playback
@@ -227,10 +243,12 @@ private enum ConfirmedPlaybackCheck {
             playback.seek(to: excerpt.duration - tail)
             try await wait("advancing from a \(tail) second tail, Gapless \(gapless)") { fixture.starts.last == next }
             try require(fixture.starts == (tail > 0 ? [first, next] : [next]), "Short or empty tail counted incorrectly")
+            tails.append(tail)
         }
+        return try Verified(gapless ? .primedTails : .drainedTails, tails == [0.12, 0], "Missing playback tail")
     }
 
-    static func repeatOffStopsAtFinalEOF(_ excerpt: AudioTrack, gapless: Bool, state: URL) async throws {
+    static func repeatOffStopsAtFinalEOF(_ excerpt: AudioTrack, gapless: Bool, state: URL) async throws -> Verified {
         let fixture = try makeFixture(in: state, gapless: gapless)
         let playback = fixture.playback
         defer { playback.dismiss() }
@@ -243,6 +261,7 @@ private enum ConfirmedPlaybackCheck {
                     && fixture.starts.count == 1 && playback.playbackError == nil,
                     "Repeat Off did not settle at the final EOF")
 
+        var modes = [RepeatMode]()
         for repeatMode in [RepeatMode.one, .all] {
             playback.repeatMode = repeatMode
             playback.play(excerpt, in: [excerpt])
@@ -252,11 +271,13 @@ private enum ConfirmedPlaybackCheck {
                 fixture.starts.filter { $0 == occurrence }.count == 2
             }
             try require(playback.playing && playback.currentEntryID == occurrence, "Repeat changed the occurrence ID")
+            modes.append(repeatMode)
         }
+        return try Verified(gapless ? .primedRepeat : .drainedRepeat, modes == [.one, .all], "Missing repeat mode")
     }
 
     static func queuedSuccessorChangesHonorTheCurrentQueue(_ excerpt: AudioTrack, full: AudioTrack,
-                                                            corrupt: AudioTrack, gapless: Bool, state: URL) async throws {
+                                                            corrupt: AudioTrack, gapless: Bool, state: URL) async throws -> Verified {
         let fixture = try makeFixture(in: state, gapless: gapless)
         let playback = fixture.playback
         defer { playback.dismiss() }
@@ -277,55 +298,60 @@ private enum ConfirmedPlaybackCheck {
         playback.remove(playback.queue[2])
         playback.seek(to: excerpt.duration - 0.12)
         try await wait("skipping the corrupt successor and playing the current queue") { fixture.starts.last == expected }
-        try require(fixture.starts == [first, expected] && playback.currentEntryID == expected,
-                    "A stale or failed successor produced a track start")
+        return try Verified(gapless ? .primedQueue : .drainedQueue,
+                            fixture.starts == [first, expected] && playback.currentEntryID == expected,
+                            "A stale or failed successor produced a track start")
     }
 
     static func reviewPlaybackBoundaries(_ excerpt: AudioTrack, full: AudioTrack, corrupt: AudioTrack,
-                                         highRate: AudioTrack, state: URL) async throws {
-        let checks: [(String, () async throws -> Verified)] = [
-            ("final PCM buffer acknowledged before stop", {
+                                         highRate: AudioTrack, state: URL) async throws -> [Verified] {
+        let checks: [(PlaybackScenario, () async throws -> Verified)] = [
+            (.finalBuffer, {
                 try await verifyFinalBufferCompletion(excerpt, state: state, pause: false)
             }),
-            ("pause during final PCM buffer", {
+            (.pauseFinal, {
                 try await verifyFinalBufferCompletion(excerpt, state: state, pause: true)
             }),
-            ("offline PCM reaches EOF without a device callback", {
+            (.offline, {
                 try await verifyOfflineCompletion(excerpt, state: state)
             }),
-            ("reconnected successor", {
+            (.reconnected, {
                 try await verifyAvailabilityChange(excerpt, full: full, state: state, paused: false)
             }),
-            ("unavailable paused source", {
+            (.disconnected, {
                 try await verifyAvailabilityChange(excerpt, full: full, state: state, paused: true)
             }),
-            ("mixed-route failures", {
+            (.mixed, {
                 try await verifyMixedRouteFailuresStop(corrupt, state: state)
             }),
-            ("route at primed boundary", {
+            (.boundaryRoute, {
                 try await verifyGaplessToggleAtBoundary(excerpt, highRate: highRate, state: state)
             }),
-            ("interrupted output completion", {
+            (.interrupted, {
                 try await verifyInterruptedCompletion(full, state: state)
             }),
-            ("pause during unprimed handoff", {
+            (.pausedHandoff, {
                 try await verifyPausedHandoffResumes(excerpt, full: full, state: state)
             }),
-            ("removal at unprimed boundary", {
+            (.removal, {
                 try await verifyRemovalAtBoundary(excerpt, full: full, state: state)
             }),
         ]
-        try require(!checks.isEmpty, "No playback boundary checks registered")
+        try require(checks.map(\.0) == PlaybackScenario.boundaries, "Incomplete playback boundary plan")
+        var completed = [Verified]()
         var failures: [String] = []
-        for (name, check) in checks {
+        for (scenario, check) in checks {
             do {
-                _ = try await check()
-                print("PASS: \(name)")
+                let result = try await check()
+                try require(result.scenario == scenario, "Unexpected handler: \(result.scenario.rawValue)")
+                completed.append(result)
+                print("PASS: \(scenario.rawValue)")
             } catch {
-                failures.append("\(name): \(error.localizedDescription)")
+                failures.append("\(scenario.rawValue): \(error.localizedDescription)")
             }
         }
         if !failures.isEmpty { throw Failure(message: failures.joined(separator: "\n")) }
+        return completed
     }
 
     static func verifyAvailabilityChange(_ excerpt: AudioTrack, full: AudioTrack,
@@ -354,7 +380,7 @@ private enum ConfirmedPlaybackCheck {
             let position = playback.position
             try manager.moveItem(at: folder, to: directory.appending(path: "unmounted"))
             playback.reconcileLibrary()
-            return try Verified(playback.testTransport?.livePosition == nil && playback.position == position,
+            return try Verified(.disconnected, playback.testTransport?.livePosition == nil && playback.position == position,
                                 "A paused source kept the unavailable transport or lost its resume position")
         } else {
             playback.play(excerpt, in: order)
@@ -367,7 +393,7 @@ private enum ConfirmedPlaybackCheck {
             try manager.copyItem(at: full.url, to: file)
             playback.reconcileLibrary()
             try await wait("playing the next available track") { fixture.starts.count >= 2 }
-            return try Verified(fixture.starts[1] == expected, "The reconnected track was skipped after reconciliation")
+            return try Verified(.reconnected, fixture.starts[1] == expected, "The reconnected track was skipped after reconciliation")
         }
     }
 
@@ -392,7 +418,7 @@ private enum ConfirmedPlaybackCheck {
         }
         try await wait("stopping after the last buffer") { !playback.playing }
         try requireFinalBufferPlayed(for: entry)
-        return try Verified(fixture.starts == [entry] && playback.playbackError == nil, "The final buffer restarted playback")
+        return try Verified(pause ? .pauseFinal : .finalBuffer, fixture.starts == [entry] && playback.playbackError == nil, "The final buffer restarted playback")
     }
 
     static func requireFinalBufferPlayed(for entry: UUID) throws {
@@ -414,7 +440,7 @@ private enum ConfirmedPlaybackCheck {
             try require(ContinuousClock.now < deadline, "Offline playback waited for device output")
             if try !playback.renderOffline() { await Task.yield() }
         }
-        return try Verified(playback.playbackError == nil && abs(playback.livePosition - excerpt.duration) < 0.001,
+        return try Verified(.offline, playback.playbackError == nil && abs(playback.livePosition - excerpt.duration) < 0.001,
                             "Offline playback did not reach the final frame")
     }
 
@@ -432,7 +458,7 @@ private enum ConfirmedPlaybackCheck {
         try await wait("stopping after both incompatible-route files failed") { !playback.playing }
         try require(playback.current?.id == other.id && playback.testTransport is QueuePlayback && playback.playbackError != nil,
                     "The second corrupt file did not fail on the native route")
-        return try Verified(fixture.starts.isEmpty, "A corrupt file produced a track start")
+        return try Verified(.mixed, fixture.starts.isEmpty, "A corrupt file produced a track start")
     }
 
     static func verifyGaplessToggleAtBoundary(_ excerpt: AudioTrack, highRate: AudioTrack, state: URL) async throws -> Verified {
@@ -451,7 +477,7 @@ private enum ConfirmedPlaybackCheck {
         ConfirmedPlaybackTrace.successorClockID = successor
         playback.gapless = false
         ConfirmedPlaybackTrace.successorClockID = nil
-        let route = try Verified(playback.currentEntryID == successor && !playback.confirmedUsesPCM,
+        let route = try Verified(.boundaryRoute, playback.currentEntryID == successor && !playback.confirmedUsesPCM,
                                  "The newly current high-rate track missed the native route")
         try await wait("rendering after the boundary route switch") { playback.isRendering }
         return route
@@ -468,7 +494,7 @@ private enum ConfirmedPlaybackCheck {
         }
         try require(positions.after <= positions.before + 0.04, "Discarded scheduled frames advanced the playhead")
         try await wait("recovering the audio engine") { playback.isRendering && playback.livePosition > positions.before + 0.05 }
-        return try Verified(fixture.starts.count == 1, "An output restart duplicated track history")
+        return try Verified(.interrupted, fixture.starts.count == 1, "An output restart duplicated track history")
     }
 
     static func verifyPausedHandoffResumes(_ excerpt: AudioTrack, full: AudioTrack, state: URL) async throws -> Verified {
@@ -488,7 +514,7 @@ private enum ConfirmedPlaybackCheck {
         playback.togglePlayback()
         ConfirmedPlaybackTrace.heldSourceID = nil
         try await wait("resuming the pending successor") { fixture.starts.last == order[1] }
-        return try Verified(fixture.starts == order, "Resuming replayed the already drained occurrence")
+        return try Verified(.pausedHandoff, fixture.starts == order, "Resuming replayed the already drained occurrence")
     }
 
     static func verifyRemovalAtBoundary(_ excerpt: AudioTrack, full: AudioTrack, state: URL) async throws -> Verified {
@@ -513,7 +539,7 @@ private enum ConfirmedPlaybackCheck {
         playback.seek(to: excerpt.duration - 0.12)
         try await wait("removing a successor as its output node starts") { removedAtStart }
         try await wait("playing the current queue after the removal") { fixture.starts.last == replacement.id }
-        return try Verified(fixture.starts == [first.id, replacement.id] && playback.currentEntryID == replacement.id,
+        return try Verified(.removal, fixture.starts == [first.id, replacement.id] && playback.currentEntryID == replacement.id,
                             "A removed occurrence reached presentation or history")
     }
 
@@ -527,7 +553,7 @@ private enum ConfirmedPlaybackCheck {
         try await wait("handing off to the native high-rate route") { fixture.starts.last == order[1] }
         try require(!playback.confirmedUsesPCM, "High-rate handoff lost native playback")
         try await wait("returning to PCM for normal-rate stereo") { fixture.starts.last == order[2] }
-        return try Verified(playback.confirmedUsesPCM && fixture.starts == order, "Mixed queue skipped or duplicated an occurrence")
+        return try Verified(.handoff, playback.confirmedUsesPCM && fixture.starts == order, "Mixed queue skipped or duplicated an occurrence")
     }
 
     static func loadFormats(in report: URL) throws -> (tracks: [AudioTrack], highRate: AudioTrack) {
@@ -550,7 +576,8 @@ private enum ConfirmedPlaybackCheck {
         return (tracks, highRate)
     }
 
-    static func verifyFormats(_ excerpt: AudioTrack, formats: [AudioTrack], state: URL, baseline: Bool) async throws {
+    static func verifyFormats(_ excerpt: AudioTrack, formats: [AudioTrack], state: URL) async throws -> Set<PlaybackFormatCase> {
+        var completed = Set<PlaybackFormatCase>()
         for audio in [excerpt] + formats {
             let multichannel = (audio.channels ?? 0) > 2
             for spatial in (multichannel || audio.id == excerpt.id ? [false, true] : [false]) {
@@ -564,15 +591,19 @@ private enum ConfirmedPlaybackCheck {
                         playback.livePosition >= 0.085 || playback.playbackError != nil
                     }
                     let rendered = playback.livePosition >= 0.085 && playback.playbackError == nil
-                    print("\(audio.url.lastPathComponent): \(audio.sampleRate ?? 0) Hz, \(audio.channels ?? 0) channels, Gapless \(gapless), Spatial audio \(spatial), \(usesPCM ? "PCM" : "AVQueue"), rendered \(rendered)")
-                    if !baseline {
-                        let preservesAVQueue = !gapless && (multichannel || (audio.sampleRate ?? 0) > 48_000)
-                        try require(usesPCM != preservesAVQueue, "Unexpected transport for \(audio.url.lastPathComponent)")
-                        try require(rendered, "Playback did not advance for \(audio.url.lastPathComponent)")
-                    }
+                    guard let current = playback.current else { throw Failure(message: "No current format fixture") }
+                    let variation = PlaybackFormatCase(id: current.id, spatial: playback.spatialAudio, gapless: playback.gapless)
+                    try require(variation == PlaybackFormatCase(id: audio.id, spatial: spatial, gapless: gapless),
+                                "Unexpected playback format combination")
+                    print("\(current.url.lastPathComponent): \(current.sampleRate ?? 0) Hz, \(current.channels ?? 0) channels, Gapless \(variation.gapless), Spatial audio \(variation.spatial), \(usesPCM ? "PCM" : "AVQueue"), rendered \(rendered)")
+                    let preservesAVQueue = !gapless && (multichannel || (audio.sampleRate ?? 0) > 48_000)
+                    try require(usesPCM != preservesAVQueue, "Unexpected transport for \(audio.url.lastPathComponent)")
+                    try require(rendered, "Playback did not advance for \(audio.url.lastPathComponent)")
+                    try require(completed.insert(variation).inserted, "Duplicate playback format combination")
                 }
             }
         }
+        return completed
     }
 
     static func track(_ url: URL) throws -> AudioTrack {

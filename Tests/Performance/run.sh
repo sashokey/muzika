@@ -2,17 +2,19 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/../.." && pwd)"
-report="${1:?Usage: bash Tests/Performance/run.sh ABSOLUTE_REPORT.json [suite|home]}"
-mode="${2:-suite}"
-if [[ "$#" -gt 2 ]]; then
-    printf 'Usage: bash Tests/Performance/run.sh ABSOLUTE_REPORT.json [suite|home]\n' >&2
+if [[ -n "${MUZIKA_PERFORMANCE_BUILD_ONLY+set}" || -n "${MUZIKA_PERFORMANCE_ACTIONS+set}" ]]; then
+    printf 'Performance selection through environment variables is unsupported.\n' >&2
     exit 2
 fi
-case "${mode}" in
-    suite|home) ;;
-    *) printf '%s\n' "Unknown test mode: ${mode}" >&2; exit 2 ;;
-esac
-case "${report}" in /*) ;; *) printf '%s\n' "The report path must be absolute." >&2; exit 2 ;; esac
+if [[ "$#" == 1 && "$1" == --build-only ]]; then
+    mode=--build-only
+elif [[ "$#" -ge 1 && "$#" -le 2 && "$1" == /* && ( "${2-suite}" == suite || "${2-suite}" == home ) ]]; then
+    report="$1"
+    mode="${2-suite}"
+else
+    printf 'Usage: bash Tests/Performance/run.sh ABSOLUTE_REPORT.json [suite|home] or --build-only\n' >&2
+    exit 2
+fi
 bash "${root}/Scripts/check-swift.sh" Performance
 scratch="$(mktemp -d "${TMPDIR:-/tmp}/muzika-performance.XXXXXXXX")"
 
@@ -23,7 +25,7 @@ xcrun swiftc -swift-version 6 -warnings-as-errors -strict-concurrency=complete -
     -module-cache-path "${MUZIKA_PERFORMANCE_MODULE_CACHE:-${scratch}/module-cache}" \
     "${root}/Tests/Performance/"*.swift \
     "${files[@]}" -o "${scratch}/MuzikaPerformance"
-if [[ "${MUZIKA_PERFORMANCE_BUILD_ONLY:-0}" == 1 ]]; then
+if [[ "${mode}" == --build-only ]]; then
     printf '%s\n' "${scratch}"
     exit 0
 fi

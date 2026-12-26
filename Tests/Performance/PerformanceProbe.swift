@@ -42,17 +42,30 @@ enum PerformanceProbe {
     static func main() async {
         let app = NSApplication.shared
         _ = app.setActivationPolicy(.prohibited)
-        guard usesNativeSeekTracking else {
-            await checkAndExit()
+        guard CommandLine.arguments.count == 4,
+              let mode = PerformanceScenario.Mode(rawValue: CommandLine.arguments[3]) else {
+            FileHandle.standardError.write(Data("Expected scratch directory, report and suite or home\n".utf8))
+            exit(2)
+        }
+        if mode == .home {
+            await checkAndExit(mode)
             return
         }
-        Task { @MainActor in await checkAndExit() }
+        Task { @MainActor in await checkAndExit(mode) }
         app.run()
     }
 
-    private static func checkAndExit() async {
+    private static func checkAndExit(_ mode: PerformanceScenario.Mode) async {
         do {
-            try await run()
+            let completed = try await run(mode)
+            guard completed == PerformanceScenario.required(for: mode) else {
+                throw HomeScrollCheck.Failure("Incomplete performance run")
+            }
+            let results = completed.map { ScenarioResult(action: $0.rawValue, iteration: 1) }
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            let report = URL(filePath: CommandLine.arguments[2])
+            try encoder.encode(results).write(to: report, options: .atomic)
             exit(0)
         } catch {
             FileHandle.standardError.write(Data("\(error)\n".utf8))
@@ -60,144 +73,230 @@ enum PerformanceProbe {
         }
     }
 
-    private static func run() async throws {
+    private typealias Action = @MainActor (Fixture) async throws -> PerformanceScenario
+    private static let suiteStart = LibraryRoute.songs
+
+    private static func run(_ mode: PerformanceScenario.Mode) async throws -> [PerformanceScenario] {
         guard NSApplication.shared.activationPolicy() == .prohibited else {
             throw HomeScrollCheck.Failure("Performance checks must prohibit application activation")
         }
-        let report = URL(filePath: CommandLine.arguments[2])
-        let mode = CommandLine.arguments[3]
-        var actions: [Action]
-        if mode == "home" {
+        let actions: [Action]
+        switch mode {
+        case .home:
             actions = [
-                Action("home.shuffle_scroll_down") { try HomeScrollCheck.run(host: $0.host, down: true) },
-                Action("home.shuffle_scroll_up") { try HomeScrollCheck.run(host: $0.host, down: false) },
+                { try HomeScrollCheck.run(host: $0.host, down: true) },
+                { try HomeScrollCheck.run(host: $0.host, down: false) },
             ]
-        } else {
+        case .suite:
             actions = scenarioActions()
         }
-        if let filter = ProcessInfo.processInfo.environment["MUZIKA_PERFORMANCE_ACTIONS"] {
-            let names = Set(filter.split(separator: ",").map(String.init))
-            actions = actions.filter { names.contains($0.name) }
-            guard !actions.isEmpty, actions.count == names.count else {
-                throw HomeScrollCheck.Failure("Invalid performance action selection")
-            }
+        let required = PerformanceScenario.required(for: mode)
+        guard !required.isEmpty, actions.count == required.count else {
+            throw HomeScrollCheck.Failure("Expected \(required.count) scenarios, found \(actions.count)")
         }
-        guard !actions.isEmpty, Set(actions.map(\.name)).count == actions.count else {
-            throw HomeScrollCheck.Failure("Expected a nonempty suite with distinct scenario names")
-        }
-        let fixture = try Fixture(scenePhase: mode == "home" ? .active : .inactive)
+        let fixture = try Fixture(scenePhase: mode == .home ? .active : .inactive)
+        if mode == .suite { fixture.state.navigate(suiteStart) }
         try await Task.sleep(for: .milliseconds(150))
         fixture.host.layoutSubtreeIfNeeded()
-        var results: [ScenarioResult] = []
-        for action in actions {
-            try await run(action, in: fixture)
-            results.append(ScenarioResult(action: action.name, iteration: 1))
-        }
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        try encoder.encode(results).write(to: report, options: .atomic)
-    }
-
-    private static var usesNativeSeekTracking: Bool {
-        let mode = CommandLine.arguments[3]
-        guard mode == "suite" else { return false }
-        guard let filter = ProcessInfo.processInfo.environment["MUZIKA_PERFORMANCE_ACTIONS"] else { return true }
-        return filter.split(separator: ",").contains("player.time_labels_and_native_seek")
-    }
-
-    private static func run(_ action: Action, in fixture: Fixture) async throws {
-        try fixture.checkOffscreen()
-        do {
-            try await action.run(fixture)
-        } catch {
-            throw HomeScrollCheck.Failure("\(action.name): \(error)")
-        }
-        fixture.host.layoutSubtreeIfNeeded()
-        if !action.name.hasPrefix("home.shuffle_scroll_") {
-            for _ in 0..<5 {
-                try await Task.sleep(for: .milliseconds(45))
-                fixture.host.layoutSubtreeIfNeeded()
+        var completed = [PerformanceScenario]()
+        for (expected, action) in zip(required, actions) {
+            try fixture.checkOffscreen()
+            let actual: PerformanceScenario
+            do {
+                actual = try await action(fixture)
+            } catch {
+                throw HomeScrollCheck.Failure("\(expected.rawValue): \(error)")
             }
+            guard actual == expected else {
+                throw HomeScrollCheck.Failure("Expected \(expected.rawValue), executed \(actual.rawValue)")
+            }
+            fixture.host.layoutSubtreeIfNeeded()
+            if mode == .suite {
+                for _ in 0..<5 {
+                    try await Task.sleep(for: .milliseconds(45))
+                    fixture.host.layoutSubtreeIfNeeded()
+                }
+            }
+            try fixture.checkOffscreen()
+            completed.append(actual)
         }
-        try fixture.checkOffscreen()
+        return completed
     }
 
-    private struct Action {
-        let name: String
-        let run: (Fixture) async throws -> Void
+    private static func checked(_ scenario: PerformanceScenario, _ condition: Bool) throws -> PerformanceScenario {
+        guard condition else { throw HomeScrollCheck.Failure("Action did not reach its expected state") }
+        return scenario
+    }
 
-        init(_ name: String, _ run: @escaping (Fixture) async throws -> Void) {
-            self.name = name
-            self.run = run
-        }
+    private static func transition<Value: Equatable>(
+        _ scenario: PerformanceScenario, from start: Value, to end: Value,
+        read: () -> Value, perform: () -> Void
+    ) throws -> PerformanceScenario {
+        guard start != end, read() == start else { throw HomeScrollCheck.Failure("Unexpected initial state") }
+        perform()
+        return try checked(scenario, read() == end)
     }
 
     private static func scenarioActions() -> [Action] {
-        let routes: [(String, LibraryRoute)] = [
-            ("home", .home), ("search", .search), ("recently_added", .recentlyAdded),
-            ("artists", .artists), ("albums", .albums), ("songs", .songs), ("genres", .genres),
-            ("folders", .folders), ("history", .history), ("statistics", .statistics),
-            ("rewind", .rewind), ("settings", .settings)
+        let routes: [LibraryRoute] = [
+            .home, .search, .recentlyAdded, .artists, .albums, .songs, .genres,
+            .folders, .history, .statistics, .rewind, .settings
         ]
-        let navigation = routes.map { name, route in Action("navigate.\(name)") { $0.state.navigate(route) } }
-        let settings = PreferencesPage.allCases.map { page in
-            Action("settings.\(page.rawValue)") { $0.state.settingsPage = page }
+        let navigation: [Action] = routes.indices.map { index in
+            let route = routes[index]
+            let previous = index == 0 ? suiteStart : routes[index - 1]
+            return { fixture in
+                guard let scenario = PerformanceScenario(route: route) else {
+                    throw HomeScrollCheck.Failure("Unregistered navigation action")
+                }
+                return try transition(scenario, from: previous, to: route, read: { fixture.state.route }) {
+                    fixture.state.navigate(route)
+                }
+            }
         }
-        return navigation + settings + [
-            Action("navigate.artist_albums") { fixture in
-                guard let artist = BrowseGroup.artists(fixture.state.library.tracks).max(by: { $0.tracks.count < $1.tracks.count })
-                else { throw CocoaError(.validationMissingMandatoryProperty) }
-                fixture.state.navigate(artist.route)
+        let pages = PreferencesPage.allCases
+        let settings: [Action] = pages.indices.map { index in
+            let page = pages[index]
+            let previous = index == 0 ? nil : pages[index - 1]
+            return { fixture in
+                guard let scenario = PerformanceScenario(rawValue: "settings.\(page.rawValue)") else {
+                    throw HomeScrollCheck.Failure("Unregistered settings action")
+                }
+                return try transition(scenario, from: previous, to: page, read: { fixture.state.settingsPage }) {
+                    fixture.state.settingsPage = page
+                }
+            }
+        }
+        return navigation + settings + browseActions + playbackActions + lyricsActions
+    }
+
+    private static var browseActions: [Action] {
+        [
+            { fixture in
+                try transition(.artistAlbums, from: .settings, to: fixture.artistRoute, read: { fixture.state.route }) {
+                    fixture.state.navigate(fixture.artistRoute)
+                }
             },
-            Action("genres.artwork_hover") { fixture in try await verifyGenreArtworkHover(fixture) },
-            Action("songs.artwork_cache_size") { fixture in try await verifySongsArtworkCache(fixture) },
-            Action("artwork.shared_thumbnail_cache") { fixture in try await verifySharedThumbnailCache(fixture) },
-            Action("queue.header_and_current_track_raster") { fixture in try await verifyQueueRaster(fixture) },
-            Action("navigation.back") { $0.state.back() },
-            Action("navigation.forward") { $0.state.forward() },
-            Action("search.query") { fixture in
+            { fixture in try await verifyGenreArtworkHover(fixture) },
+            { fixture in try await verifySongsArtworkCache(fixture) },
+            { fixture in try await verifySharedThumbnailCache(fixture) },
+            { fixture in try await verifyQueueRaster(fixture) },
+            { fixture in
+                try transition(.back, from: fixture.artistRoute, to: .settings, read: { fixture.state.route }) {
+                    fixture.state.back()
+                }
+            },
+            { fixture in
+                try transition(.forward, from: .settings, to: fixture.artistRoute, read: { fixture.state.route }) {
+                    fixture.state.forward()
+                }
+            },
+            { fixture in
                 let matches = fixture.groupIndex.tracksMatching("édition 1", in: fixture.state.library)
                 guard matches.contains(where: { $0.title == "Track 1 Édition" }) else {
                     throw HomeScrollCheck.Failure("Search did not find Track 1 Édition")
                 }
+                return .query
             },
-            Action("sort.duration") {
+            {
                 try verifyDurationSort($0.state.library.tracks, descending: false)
             },
-            Action("sort.duration_reverse") {
+            {
                 try verifyDurationSort($0.state.library.tracks, descending: true)
             },
-            Action("filter.metadata") { fixture in
+            { fixture in
                 let tracks = fixture.state.library.tracks
                 guard tracks.count == 64, tracks.allSatisfy({ !$0.artist.isEmpty && !$0.album.isEmpty }) else {
                     throw HomeScrollCheck.Failure("Fixture metadata is missing")
                 }
+                return .filterMetadata
             },
-            Action("queue.add") { $0.state.playback.addToQueue($0.media, next: false) },
-            Action("queue.play_next") { $0.state.playback.addToQueue([$0.media[0]], next: true) },
-            Action("queue.move") { $0.state.playback.move(from: IndexSet(integer: 1), to: 3) },
-            Action("queue.remove") { fixture in
-                if let last = fixture.state.playback.queue.last { fixture.state.playback.remove(last) }
+        ]
+    }
+
+    private static var playbackActions: [Action] {
+        [
+            {
+                $0.state.playback.addToQueue($0.media, next: false)
+                return try checked(.queueAdd, $0.state.playback.queue.map(\.track) == $0.media)
             },
-            Action("queue.lock") { $0.state.playback.queueLocked.toggle() },
-            Action("playback.play") { $0.state.playback.play($0.media[0], in: $0.media) },
-            Action("playback.seek") { $0.state.playback.seek(to: 0.6) },
-            Action("playback.pause") { if $0.state.playback.playing { $0.state.playback.togglePlayback() } },
-            Action("playback.resume") { if !$0.state.playback.playing { $0.state.playback.togglePlayback() } },
-            Action("playback.next") { $0.state.playback.next() },
-            Action("playback.previous") { $0.state.playback.previous() },
-            Action("playback.shuffle") { $0.state.playback.shuffle.toggle() },
-            Action("playback.repeat") { $0.state.playback.repeatMode = .all },
-            Action("playback.volume") { $0.state.setVolume(0.35) },
-            Action("player.open") { $0.state.showPlayer() },
-            Action("player.audio_info_spectrum_width") { _ in try verifyAudioInfoSpectrumWidth() },
-            Action("player.audio_info_spectrum_hold_attack") { _ in try await verifyAudioInfoSpectrumHoldAndAttack() },
-            Action("player.audio_info_spectrum_timing") { _ in try await verifyAudioInfoSpectrumTiming() },
-            Action("player.audio_info_spectrum_high_sample_rate") { _ in try verifyAudioInfoSpectrumAtHighSampleRate() },
-            Action("player.time_labels_and_native_seek") { try verifyTimeLabelsAndNativeSeek($0) },
-            Action("player.track_credit_visibility") { try verifyTrackCreditVisibility($0.media[0]) },
-            Action("player.lyrics") { $0.state.togglePanel(.lyrics) },
-            Action("lyrics.auto_follow") { fixture in
+            {
+                $0.state.playback.addToQueue([$0.media[0]], next: true)
+                return try checked(.queueNext, $0.state.playback.queue.dropFirst().first?.track == $0.media[0])
+            },
+            { fixture in
+                let playback = fixture.state.playback
+                guard playback.queue.count > 2 else { throw HomeScrollCheck.Failure("Missing queue entries") }
+                let moved = playback.queue[1].id
+                playback.move(from: IndexSet(integer: 1), to: 3)
+                return try checked(.queueMove, playback.queue[2].id == moved)
+            },
+            { fixture in
+                let playback = fixture.state.playback
+                guard let last = playback.queue.last else { throw HomeScrollCheck.Failure("Missing queue entry") }
+                playback.remove(last)
+                return try checked(.queueRemove, !playback.queue.contains(last))
+            },
+            {
+                $0.state.playback.queueLocked.toggle()
+                return try checked(.queueLock, $0.state.playback.queueLocked)
+            },
+            {
+                $0.state.playback.play($0.media[0], in: $0.media)
+                return try checked(.play, $0.state.playback.playing && $0.state.playback.current == $0.media[0])
+            },
+            {
+                $0.state.playback.seek(to: 0.6)
+                return try checked(.seek, $0.state.playback.position == 0.6)
+            },
+            { fixture in
+                let playback = fixture.state.playback
+                return try transition(.pause, from: true, to: false, read: { playback.playing }, perform: playback.togglePlayback)
+            },
+            { fixture in
+                let playback = fixture.state.playback
+                return try transition(.resume, from: false, to: true, read: { playback.playing }, perform: playback.togglePlayback)
+            },
+            {
+                $0.state.playback.next()
+                return try checked(.next, $0.state.playback.current == $0.media[1])
+            },
+            {
+                $0.state.playback.previous()
+                return try checked(.previous, $0.state.playback.current == $0.media[0])
+            },
+            {
+                $0.state.playback.shuffle.toggle()
+                return try checked(.shuffle, $0.state.playback.shuffle)
+            },
+            {
+                $0.state.playback.repeatMode = .all
+                return try checked(.repeatAll, $0.state.playback.repeatMode == .all)
+            },
+            {
+                $0.state.setVolume(0.35)
+                return try checked(.volume, $0.state.playback.volume == 0.35)
+            },
+            {
+                $0.state.showPlayer()
+                return try checked(.openPlayer, $0.state.showingPlayer)
+            },
+            { _ in try verifyAudioInfoSpectrumWidth() },
+            { _ in try await verifyAudioInfoSpectrumHoldAndAttack() },
+            { _ in try await verifyAudioInfoSpectrumTiming() },
+            { _ in try verifyAudioInfoSpectrumAtHighSampleRate() },
+            { try verifyTimeLabelsAndNativeSeek($0) },
+            { try verifyTrackCreditVisibility($0.media[0]) },
+        ]
+    }
+
+    private static var lyricsActions: [Action] {
+        [
+            {
+                $0.state.togglePanel(.lyrics)
+                return try checked(.showLyrics, $0.state.panel == .lyrics)
+            },
+            { fixture in
                 let scroll = try fixture.lyricsScrollView()
                 let before = scroll.contentView.bounds.origin.y
                 fixture.state.playback.seek(to: 1.45)
@@ -205,11 +304,12 @@ enum PerformanceProbe {
                 guard abs(scroll.contentView.bounds.origin.y - before) > 10 else {
                     throw CocoaError(.validationMissingMandatoryProperty)
                 }
+                return .autoFollow
             },
-            Action("lyrics.visible_active_line") { fixture in
+            { fixture in
                 try fixture.verifyVisibleLyricInk()
             },
-            Action("lyrics.follow_during_playback") { fixture in
+            { fixture in
                 let playback = fixture.state.playback
                 let scroll = try fixture.lyricsScrollView()
                 let startTime = playback.livePosition
@@ -226,8 +326,9 @@ enum PerformanceProbe {
                       abs(scroll.contentView.bounds.minY - startY) > 10 else {
                     throw HomeScrollCheck.Failure("Lyrics did not follow advancing offline playback")
                 }
+                return .followPlayback
             },
-            Action("lyrics.manual_scroll") { fixture in
+            { fixture in
                 let scroll = try fixture.lyricsScrollView()
                 let before = scroll.contentView.bounds.origin
                 scroll.contentView.scroll(to: CGPoint(x: before.x, y: before.y + 240))
@@ -235,8 +336,9 @@ enum PerformanceProbe {
                 guard scroll.contentView.bounds.origin.y > before.y else {
                     throw CocoaError(.validationMissingMandatoryProperty)
                 }
+                return .manualScroll
             },
-            Action("lyrics.refresh_open_panel") { fixture in
+            { fixture in
                 let url = fixture.media[0].url.deletingPathExtension().appendingPathExtension("lrc")
                 let original = try Data(contentsOf: url)
                 let updated = "Replaced line"
@@ -250,42 +352,64 @@ enum PerformanceProbe {
                     if let scroll = try? fixture.lyricsScrollView(),
                        let rows = scroll.documentView?.accessibilityChildren() as? [NSAccessibilityElement],
                        rows.compactMap({ $0.accessibilityLabel() }).contains(updated) {
-                        return
+                        return .refreshLyrics
                     }
                     try await Task.sleep(for: .milliseconds(50))
                 }
                 throw HomeScrollCheck.Failure("The open lyrics panel kept the previous sidecar")
             },
-            Action("player.queue") { $0.state.togglePanel(.queue) },
-            Action("player.close") { $0.state.closePlayer() },
-            Action("lyrics.lookup") { fixture in
+            {
+                $0.state.togglePanel(.queue)
+                return try checked(.showQueue, $0.state.panel == .queue)
+            },
+            {
+                $0.state.closePlayer()
+                return try checked(.closePlayer, !$0.state.showingPlayer)
+            },
+            { fixture in
                 let document = try await fixture.state.library.lyrics(for: fixture.media[0])
                 guard document?.activeLine(at: 0.6)?.text == "Fixture lyric line 2" else {
                     throw HomeScrollCheck.Failure("Lyrics lookup returned the wrong active line")
                 }
+                return .lookup
             },
-            Action("artwork.decode") { fixture in
+            { fixture in
                 let image = try Data(contentsOf: fixture.artwork)
                 let cover = await CoverDecoding.image(image, limit: 480)
                 guard cover?.width == 320, cover?.height == 320 else {
                     throw HomeScrollCheck.Failure("Artwork did not decode at its original size")
                 }
+                return .decode
             },
-            Action("waves.frame") { try $0.renderWave() },
-            Action("waves.reusable_maps") { _ in try verifyReusableWaveMaps() },
-            Action("library.scan") { await $0.state.library.addSource($0.importFolder) },
-            Action("cache.artwork_clear") { $0.state.library.clearArtworkCache() },
-            Action("playback.dismiss") { $0.state.dismissPlayback() },
+            { try $0.renderWave() },
+            { _ in try verifyReusableWaveMaps() },
+            { fixture in
+                let folder = fixture.importFolder
+                let library = fixture.state.library
+                await library.addSource(folder)
+                return try checked(.scan, library.sources.contains { $0.url.path == folder.path })
+            },
+            { fixture in
+                let library = fixture.state.library
+                let revision = library.artworkRevision
+                library.clearArtworkCache()
+                return try checked(.clearArtwork, library.artworkRevision != revision && library.artworkCacheCount == 0)
+            },
+            {
+                $0.state.dismissPlayback()
+                return try checked(.dismiss, $0.state.playback.current == nil && $0.state.playback.queue.isEmpty)
+            },
         ]
     }
 
-    private static func verifyDurationSort(_ tracks: [AudioTrack], descending: Bool) throws {
+    private static func verifyDurationSort(_ tracks: [AudioTrack], descending: Bool) throws -> PerformanceScenario {
         let sorted = BrowseSort.duration.sorted(tracks, descending: descending).map(\.duration)
         let durations = tracks.map(\.duration)
         let expected = descending ? durations.sorted(by: >) : durations.sorted()
         guard sorted == expected else {
             throw HomeScrollCheck.Failure("Track durations are out of order")
         }
+        return descending ? .sortDurationReverse : .sortDuration
     }
 
     private final class HoverCheckWindow: NSWindow {
@@ -294,7 +418,7 @@ enum PerformanceProbe {
         override var mouseLocationOutsideOfEventStream: NSPoint { pointer }
     }
 
-    private static func verifyQueueRaster(_ fixture: Fixture) async throws {
+    private static func verifyQueueRaster(_ fixture: Fixture) async throws -> PerformanceScenario {
         let tracks = fixture.media + Array(fixture.state.library.tracks.prefix(24))
         fixture.state.playback.addToQueue(tracks, next: false)
         fixture.state.togglePanel(.queue)
@@ -357,6 +481,7 @@ enum PerformanceProbe {
             }
         }
         guard hasSpectrum else { throw HomeScrollCheck.Failure("Up Next current track is missing the five-bar visualizer") }
+        return .queueRaster
     }
 
     private static func scrollViews(in view: NSView) -> [NSScrollView] {
@@ -364,7 +489,7 @@ enum PerformanceProbe {
         return (view as? NSScrollView).map { [$0] + nested } ?? nested
     }
 
-    private static func verifySongsArtworkCache(_ fixture: Fixture) async throws {
+    private static func verifySongsArtworkCache(_ fixture: Fixture) async throws -> PerformanceScenario {
         let track = fixture.media[0]
         let library = fixture.state.library
         let window = HoverCheckWindow(contentRect: CGRect(x: 0, y: 0, width: 640, height: 240),
@@ -379,7 +504,7 @@ enum PerformanceProbe {
                 guard max(image.width, image.height) == 44 else {
                     throw HomeScrollCheck.Failure("Songs cached larger artwork than its 22 pt cell needs at 2×")
                 }
-                return
+                return .songArtwork
             }
             if let image = BrowseArtwork.cachedThumbnail(for: track, in: library, pixelSize: 64) {
                 throw HomeScrollCheck.Failure("Songs cached \(image.width)×\(image.height) instead of 44 px artwork")
@@ -389,7 +514,7 @@ enum PerformanceProbe {
         throw HomeScrollCheck.Failure("Could not load the Songs artwork fixture")
     }
 
-    private static func verifySharedThumbnailCache(_ fixture: Fixture) async throws {
+    private static func verifySharedThumbnailCache(_ fixture: Fixture) async throws -> PerformanceScenario {
         let track = fixture.media[0]
         let library = fixture.state.library
         guard let queueImage = await BrowseArtwork.loadThumbnail(for: track, in: library, pixelSize: 88) else {
@@ -413,7 +538,7 @@ enum PerformanceProbe {
             host.layoutSubtreeIfNeeded()
             if descendants(host).compactMap({ $0 as? NativeGroupCard }).contains(where: {
                 $0.layer.map(usesCachedImage) == true
-            }) { return }
+            }) { return .sharedThumbnail }
             if BrowseArtwork.cachedThumbnail(for: track, in: library, pixelSize: 96) != nil {
                 throw HomeScrollCheck.Failure("Genres decoded a 96 px copy of the cached Up Next thumbnail")
             }
@@ -422,7 +547,7 @@ enum PerformanceProbe {
         throw HomeScrollCheck.Failure("Genres did not display the prefetched Up Next thumbnail")
     }
 
-    private static func verifyGenreArtworkHover(_ fixture: Fixture) async throws {
+    private static func verifyGenreArtworkHover(_ fixture: Fixture) async throws -> PerformanceScenario {
         let window = HoverCheckWindow(contentRect: CGRect(x: 0, y: 0, width: 520, height: 240),
                                       styleMask: .borderless, backing: .buffered, defer: false)
         let groups = BrowseGroup.genres(fixture.media)
@@ -462,13 +587,13 @@ enum PerformanceProbe {
         }) else { throw HomeScrollCheck.Failure("Genres did not show the playback overlay on the hovered artwork") }
         try move(to: CGPoint(x: -100, y: -100))
         for _ in 0..<40 {
-            if overlay.isHidden || (unsafe overlay.superview) == nil { return }
+            if overlay.isHidden || (unsafe overlay.superview) == nil { return .genreHover }
             try await Task.sleep(for: .milliseconds(25))
         }
         throw HomeScrollCheck.Failure("Genres kept the playback overlay visible after pointer exit")
     }
 
-    private static func verifyAudioInfoSpectrumHoldAndAttack() async throws {
+    private static func verifyAudioInfoSpectrumHoldAndAttack() async throws -> PerformanceScenario {
         let rate = 48_000.0
         let analyzer = AudioInfoSpectrum()
         func tone(at frame: Int64, time: TimeInterval) -> [Float] {
@@ -546,6 +671,7 @@ enum PerformanceProbe {
         guard playback.audioInfoSpectrum().isEmpty else {
             throw HomeScrollCheck.Failure("A real seek retained the pre-seek levels")
         }
+        return .spectrumAttack
     }
 
     private static func writeStereo(_ url: URL, frames: AVAudioFrameCount, signal: (Int) -> Float) throws {
@@ -567,7 +693,7 @@ enum PerformanceProbe {
         try file.write(from: buffer)
     }
 
-    private static func verifyAudioInfoSpectrumTiming() async throws {
+    private static func verifyAudioInfoSpectrumTiming() async throws -> PerformanceScenario {
         let url = BenchmarkPaths.scratch.appending(path: "spectrum-\(UUID().uuidString).caf")
         try writeStereo(url, frames: 48_000) { frame in
             let frequency: Float = (7500..<8192).contains(frame) ? 1000 : 0
@@ -599,9 +725,10 @@ enum PerformanceProbe {
         guard playback.audioInfoSpectrum().allSatisfy({ $0 == 0 }) else {
             throw HomeScrollCheck.Failure("Audio info retained the previous spectrum after seeking")
         }
+        return .spectrumTiming
     }
 
-    private static func verifyAudioInfoSpectrumAtHighSampleRate() throws {
+    private static func verifyAudioInfoSpectrumAtHighSampleRate() throws -> PerformanceScenario {
         let sampleRate = 96_000.0
         let analyzer = AudioInfoSpectrum(sampleRate: sampleRate)
         func bass(at step: Int) -> [Float] {
@@ -624,9 +751,10 @@ enum PerformanceProbe {
         guard levels.count == 16, levels[0] > 0.75, levels[0] == levels.max() else {
             throw HomeScrollCheck.Failure("Audio info lost the bass band at 96 kHz: \(levels)")
         }
+        return .highRateSpectrum
     }
 
-    private static func verifyAudioInfoSpectrumWidth() throws {
+    private static func verifyAudioInfoSpectrumWidth() throws -> PerformanceScenario {
         for scale: CGFloat in [1, 2] {
             let quiet = try spectrumBarPixels(heights: Array(repeating: 3.9255, count: 16), scale: scale)
             let varying = try spectrumBarPixels(heights: (0..<16).map { 3.9255 + 17 * CGFloat($0) / 15 }, scale: scale)
@@ -639,6 +767,7 @@ enum PerformanceProbe {
                 throw HomeScrollCheck.Failure("Audio info spectrum dimensions differ at \(scale)×: widths \(widths), gaps \(gaps)")
             }
         }
+        return .spectrumWidth
     }
 
     private static func spectrumBarPixels(heights: [CGFloat], scale: CGFloat) throws -> [(start: Int, width: Int, height: Int)] {
@@ -672,7 +801,7 @@ enum PerformanceProbe {
         return bars
     }
 
-    private static func verifyTimeLabelsAndNativeSeek(_ fixture: Fixture) throws {
+    private static func verifyTimeLabelsAndNativeSeek(_ fixture: Fixture) throws -> PerformanceScenario {
         let playback = PlaybackController(library: fixture.state.library, defaults: BenchmarkDefaults(), mode: .offline)
         playback.addToQueue(fixture.media, next: false)
         defer { playback.dismiss() }
@@ -721,6 +850,7 @@ enum PerformanceProbe {
             }
         }
         try verifySeekInput()
+        return .nativeSeek
     }
 
     private final class SeekCheckWindow: NSWindow {
@@ -883,7 +1013,7 @@ enum PerformanceProbe {
         if !condition() { throw HomeScrollCheck.Failure(message) }
     }
 
-    private static func verifyReusableWaveMaps() throws {
+    private static func verifyReusableWaveMaps() throws -> PerformanceScenario {
         guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue(),
               let owner = WaveMapTextures(device: device) else { throw CocoaError(.featureUnsupported) }
         let textures = Mirror(reflecting: owner).children.compactMap { $0.value as? any MTLTexture }
@@ -977,6 +1107,7 @@ enum PerformanceProbe {
             rasterizedWave(fallback, extent: extent, colorSpace: WaveScene.colorSpace, context: context) ==
             rasterizedWave(expected, extent: extent, colorSpace: WaveScene.colorSpace, context: context),
             "Wave rendering failed to fall back to bitmap maps without an allocation")
+        return .reusableMaps
     }
 
     private static func verifyWaveCompletion(_ size: CGSize) throws {
@@ -1015,7 +1146,7 @@ enum PerformanceProbe {
         if try !condition() { throw HomeScrollCheck.Failure(message) }
     }
 
-    private static func verifyTrackCreditVisibility(_ track: AudioTrack) throws {
+    private static func verifyTrackCreditVisibility(_ track: AudioTrack) throws -> PerformanceScenario {
         func size(album: Bool, year: Bool, maxWidth: CGFloat = 450) -> CGSize {
             let renderer = ImageRenderer(content: PlayingTrackCredits(
                 track: track, showsAlbum: album, showsReleaseYear: year, navigate: { _ in }
@@ -1039,11 +1170,13 @@ enum PerformanceProbe {
         guard narrow.width <= 110, narrow.height > both.height else {
             throw HomeScrollCheck.Failure("The visible Now Playing credits must fit a narrow layout")
         }
+        return .credits
     }
 
     @MainActor
     private final class Fixture {
         let state: AppState
+        let artistRoute: LibraryRoute
         let media: [AudioTrack]
         let host: NSHostingView<AnyView>
         let window: NSWindow
@@ -1098,6 +1231,10 @@ enum PerformanceProbe {
             try JSONEncoder().encode(contents).write(to: BenchmarkPaths.library, options: .atomic)
             let defaults = BenchmarkDefaults()
             let library = LibraryStore(storageURL: BenchmarkPaths.library)
+            guard let artist = BrowseGroup.artists(library.tracks).max(by: { $0.tracks.count < $1.tracks.count }) else {
+                throw HomeScrollCheck.Failure("Missing fixture artist")
+            }
+            artistRoute = artist.route
             let playback = PlaybackController(library: library, defaults: defaults, mode: .offline)
             state = AppState(
                 library: library, history: HistoryStore(file: BenchmarkPaths.history, defaults: defaults),
@@ -1134,7 +1271,7 @@ enum PerformanceProbe {
             return scroll
         }
 
-        func verifyVisibleLyricInk() throws {
+        func verifyVisibleLyricInk() throws -> PerformanceScenario {
             let clip = try lyricsScrollView().contentView
             guard let layer = clip.layer else { throw CocoaError(.validationMissingMandatoryProperty) }
             let width = Int(clip.bounds.width.rounded(.down))
@@ -1154,12 +1291,12 @@ enum PerformanceProbe {
             let bytes = unsafe Span(_unsafeStart: data.assumingMemoryBound(to: UInt8.self), count: context.bytesPerRow * height)
             for y in Int(Double(height) * 0.27)..<Int(Double(height) * 0.53) {
                 let row = bytes.extracting(droppingFirst: y * context.bytesPerRow)
-                if stride(from: 3, to: width * 4, by: 4).contains(where: { row[$0] >= 240 }) { return }
+                if stride(from: 3, to: width * 4, by: 4).contains(where: { row[$0] >= 240 }) { return .visibleLine }
             }
             throw CocoaError(.validationMissingMandatoryProperty)
         }
 
-        func renderWave() throws {
+        func renderWave() throws -> PerformanceScenario {
             guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue(),
                   let buffer = queue.makeCommandBuffer() else { throw CocoaError(.featureUnsupported) }
             let descriptor = MTLTextureDescriptor.texture2DDescriptor(
@@ -1176,6 +1313,7 @@ enum PerformanceProbe {
             buffer.commit()
             buffer.waitUntilCompleted()
             guard buffer.status == .completed else { throw CocoaError(.fileReadUnknown) }
+            return .waveFrame
         }
 
 

@@ -2,11 +2,20 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/../.." && pwd)"
-mode="${1:---fixtures}"
-case "${mode}" in
-    --fixtures) [[ "$#" -le 1 ]] ;;
-    --build-only) [[ "$#" == 1 ]] ;;
-    transport) [[ "$#" == 4 && -f "$2" && -f "$3" && -d "$4" ]] ;;
+if [[ -n "${MUZIKA_PLAYBACK_REVIEW_ONLY+set}" || -n "${MUZIKA_PLAYBACK_CHARACTERIZE_BASELINE+set}" ]]; then
+    printf 'Playback selection through environment variables is unsupported.\n' >&2
+    exit 2
+fi
+if [[ "$#" == 0 ]]; then set -- --fixtures; fi
+mode="$1"
+case "${mode}:$#" in
+    --fixtures:1|--build-only:1) ;;
+    transport:4)
+        if [[ ! -f "$2" || ! -f "$3" || ! -d "$4" ]]; then
+            printf 'Expected two fixture files and a report directory.\n' >&2
+            exit 2
+        fi
+        ;;
     *)
         printf 'Usage: bash Tests/Playback/run.sh [--fixtures | --build-only | transport FIXTURE_FLAC EXCERPT_FLAC REPORT_DIR]\n' >&2
         exit 2

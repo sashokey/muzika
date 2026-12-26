@@ -3,7 +3,7 @@ import QuartzCore
 
 @MainActor
 enum HomeScrollCheck {
-    static func run(host: NSView, down: Bool) throws {
+    static func run(host: NSView, down: Bool) throws -> PerformanceScenario {
         func descendants(_ view: NSView) -> [NSView] {
             [view] + view.subviews.flatMap(descendants)
         }
@@ -36,6 +36,7 @@ enum HomeScrollCheck {
             throw Failure("Home did not scroll \(down ? "down" : "back up")")
         }
         try checkGlow(in: clip, glow: glow, layers: layers)
+        return down ? .scrollDown : .scrollUp
     }
 
     struct Failure: Error, CustomStringConvertible {
