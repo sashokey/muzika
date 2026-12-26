@@ -22,9 +22,11 @@ case "${mode}:$#" in
         ;;
 esac
 
-bash "${root}/Scripts/check-swift.sh" Playback
 scratch="$(mktemp -d "${TMPDIR:-/tmp}/muzika-playback.XXXXXXXX")"
 scratch="$(cd "${scratch}" && pwd -P)"
+app="${scratch}/ConfirmedPlaybackCheck.app"
+mkdir -p "${app}/Contents/MacOS"
+bash "${root}/Scripts/check-swift.sh" Playback "${scratch}"
 if [[ "${mode}" == --fixtures ]]; then
     report="${scratch}/report"
     formats="${report}/media/formats"
@@ -36,8 +38,6 @@ if [[ "${mode}" == --fixtures ]]; then
     python3.15 -Werror -I "${root}/Tests/Playback/stereo.py" "${formats}/Stereo.wav"
     set -- transport "${scratch}/Full.flac" "${scratch}/Excerpt.flac" "${report}"
 fi
-app="${scratch}/ConfirmedPlaybackCheck.app"
-mkdir -p "${app}/Contents/MacOS"
 cat > "${app}/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -52,13 +52,6 @@ cat > "${app}/Contents/Info.plist" <<'PLIST'
 </plist>
 PLIST
 
-files=()
-find "${root}/muzika" -name '*.swift' ! -path "${root}/muzika/App/MuzikaApp.swift" -print0 > "${scratch}/inputs"
-while IFS= read -r -d "" file; do files+=("${file}"); done < "${scratch}/inputs"
-xcrun swiftc -swift-version 6 -warnings-as-errors -strict-concurrency=complete -strict-memory-safety -require-explicit-sendable -warn-implicit-overrides -enforce-exclusivity=checked -enable-upcoming-feature ExistentialAny -O -whole-module-optimization -parse-as-library -D MUZIKA_PLAYBACK_TESTS \
-    -target arm64-apple-macosx27.0 \
-    -module-cache-path "${MUZIKA_PLAYBACK_MODULE_CACHE:-${scratch}/module-cache}" \
-    "${root}/Tests/Playback/"*.swift "${files[@]}" -o "${app}/Contents/MacOS/ConfirmedPlaybackCheck"
 codesign --sign - "${app}"
 codesign --verify --deep --strict "${app}"
 if [[ "${mode}" == --build-only ]]; then

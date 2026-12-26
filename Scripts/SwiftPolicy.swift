@@ -266,19 +266,27 @@ enum BuildPolicy {
             guard executable.first == "set -euo pipefail" else { throw Violation(path, "Missing strict Bash options") }
         }
         if let suite {
-            let call = #"bash "${root}/Scripts/check-swift.sh" \#(suite)"#
-            guard let gate = executable.firstIndex(of: call),
-                  let compiler = executable.firstIndex(where: { $0.contains("swiftc") }), gate < compiler,
-                  executable[compiler].contains(#""${root}/Tests/\#(suite)/"*.swift"#) else {
+            let arguments = suite == "Architecture" ? #" "$@""# : ""
+            let call = #"bash "${root}/Scripts/check-swift.sh" \#(suite) "${scratch}""# + arguments
+            guard executable.filter({ $0.contains("Scripts/check-swift.sh") }) == [call] else {
                 throw Violation(path, "Check and compile the entire test suite")
             }
         }
         if path == "Scripts/check-tools.sh" { try checkTools(executable, path: path) }
-        if path == "Scripts/check-swift.sh" {
+        let compiler = "xcrun swiftc -swift-version 6 -warnings-as-errors -strict-concurrency=complete -strict-memory-safety " +
+            "-require-explicit-sendable -warn-implicit-overrides -enforce-exclusivity=checked " +
+            #"-enable-upcoming-feature ExistentialAny -parse-as-library "$@" "${sources[@]}" > "${log}" 2>&1 || {"#
+        let gate = path == "Scripts/check-swift.sh"
+        guard executable.filter({ $0.contains(/\bswiftc\b/) }) == (gate ? [compiler] : []) else {
+            throw Violation(path, "Use only the shared strict Swift compiler invocation")
+        }
+        if gate {
             let all = suites.joined(separator: " ")
             guard executable.contains(#""${scratch}/SwiftPolicy" "${root}""#),
                   executable.contains(#"bash "${root}/Scripts/check-tools.sh" "${scratch}""#),
                   executable.contains(#""${scratch}/SwiftPolicy" --types "${sources[@]}" < "${scratch}/bindings""#),
+                  executable.contains(#"local tests=("${root}/Tests/${suite}/"*.swift)"#),
+                  executable.filter({ $0 == #"check_types Muzika "${options[@]}""# }).count == 2,
                   executable.contains(#"for suite in \#(all); do check_suite "${suite}"; done ;;"#) else {
                 throw Violation(path, "Missing mandatory analysis")
             }
@@ -286,8 +294,7 @@ enum BuildPolicy {
         if commands.contains(/#\s*shellcheck\s+/) {
             throw Violation(path, "ShellCheck directives are not permitted")
         }
-        for line in commands.split(whereSeparator: \.isNewline) {
-            guard line.first(where: { !$0.isWhitespace }) != "#" else { continue }
+        for line in executable where line != compiler {
             let python = /\bpython(?:3(?:\.\d+)?)?\b/
             if line.contains(python) {
                 let arguments = line.replacing(/\bpython3\.15\b["']?\s+-Werror\s+-I(?=\s|$)/, with: "")
@@ -295,11 +302,8 @@ enum BuildPolicy {
                     throw Violation(path, "Run Python with -Werror and no warning overrides")
                 }
             }
-            let remaining = line.replacing(/\bswiftc\b["']?\s+-swift-version\s+6\s+-warnings-as-errors\s+-strict-concurrency=complete\s+-strict-memory-safety\s+-require-explicit-sendable\s+-warn-implicit-overrides\s+-enforce-exclusivity=checked\s+-enable-upcoming-feature\s+ExistentialAny(?=\s|$)/, with: "")
-            if remaining.contains(/\bswiftc\b/) {
-                throw Violation(path, "Each swiftc invocation requires Swift 6, fatal warnings, complete concurrency and strict memory safety")
-            }
-            if forbiddenFlags.contains(where: remaining.contains) || (line.contains("swiftc") && line.contains(/\s@[^\s]+/)) {
+            if forbiddenFlags.contains(where: line.contains) || line.contains(/(?:^|[\s(])["']?@[^\s]+/) ||
+                line.contains(/(?:^|[\s(])["']?-D/) && line != "options+=(-D MUZIKA_PLAYBACK_TESTS)" {
                 throw Violation(path, "Swift compiler settings overridden")
             }
         }

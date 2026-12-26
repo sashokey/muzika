@@ -2,9 +2,16 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
-if [[ "$#" -gt 1 && ( "$#" != 2 || "$1" != --test || -z "${MUZIKA_TEST_RUN:-}" || "$2" != "${MUZIKA_TEST_RUN}" ) ]]; then
-    exit 2
-fi
+export LC_ALL=C
+build=""
+case "${1:-}:$#" in
+    :0|--test:1|Architecture:1|Lyrics:1|Performance:1|Playback:1) ;;
+    --test:2) [[ -n "${MUZIKA_TEST_RUN:-}" && "$2" == "${MUZIKA_TEST_RUN}" ]] || exit 2 ;;
+    Architecture:2|Architecture:3|Lyrics:2|Performance:2|Playback:2)
+        [[ -d "$2" && ( "$#" == 2 || "$3" == --typecheck ) ]] || exit 2
+        build="$(cd "$2" && pwd -P)" ;;
+    *) exit 2 ;;
+esac
 scratch="$(mktemp -d "${TEMP_DIR:-${TMPDIR:-/tmp}}/muzika-swift.XXXXXXXX")"
 trap 'rm -rf "${scratch}"' EXIT
 export MUZIKA_WHEELS="${MUZIKA_WHEELS:-${root}/.build/checks}"
@@ -13,53 +20,96 @@ if [[ -n "${ADDITIONAL_SWIFT_DRIVER_FLAGS:-}" || "${OTHER_SWIFT_FLAGS:-}" == *@*
     printf '%s\n' 'Unexpected Swift driver override or response file.' >&2
     exit 1
 fi
+
+log="${scratch}/compiler.log"
+compile_swift() {
+    xcrun swiftc -swift-version 6 -warnings-as-errors -strict-concurrency=complete -strict-memory-safety -require-explicit-sendable -warn-implicit-overrides -enforce-exclusivity=checked -enable-upcoming-feature ExistentialAny -parse-as-library "$@" "${sources[@]}" > "${log}" 2>&1 || {
+        local status=$?
+        if [[ "$1" == -dump-ast ]]; then
+            grep -aE ' (error|warning):' "${log}" >&2 || head -c 8192 "${log}" >&2
+        else
+            cat "${log}" >&2
+        fi
+        return "${status}"
+    }
+    if [[ "$1" != -dump-ast ]]; then cat "${log}" >&2; fi
+}
+
+check_types() {
+    local module=$1
+    shift
+    compile_swift -dump-ast -j 4 -module-name "${module}" "$@"
+    grep -aE '^\(source_file |^ +\((pattern_named|parameter|parameter_list) ' "${log}" > "${scratch}/bindings"
+    "${scratch}/SwiftPolicy" --types "${sources[@]}" < "${scratch}/bindings"
+}
+
 swift="$(xcrun --find swift)"
 host="$(dirname "${swift}")/../lib/swift/host"
 scenarios="${root}/Tests/Performance/PerformanceScenario.swift"
-xcrun swiftc -swift-version 6 -warnings-as-errors -strict-concurrency=complete -strict-memory-safety -require-explicit-sendable -warn-implicit-overrides -enforce-exclusivity=checked -enable-upcoming-feature ExistentialAny -I "${host}" -L "${host}" -Xlinker -rpath -Xlinker "${host}" \
-    -parse-as-library "${root}/Scripts/SwiftPolicy.swift" "${scenarios}" -o "${scratch}/SwiftPolicy"
+sources=("${root}/Scripts/SwiftPolicy.swift" "${scenarios}")
+compile_swift -I "${host}" -L "${host}" -Xlinker -rpath -Xlinker "${host}" -o "${scratch}/SwiftPolicy"
 "${scratch}/SwiftPolicy" "${root}"
 bash "${root}/Scripts/check-tools.sh" "${scratch}"
 if [[ ! -f "${scratch}/report/checked" ]]; then
     printf 'Incomplete tool checks\n' >&2
     exit 1
 fi
+sources=("${root}"/Scripts/*.swift "${scenarios}")
+check_types SwiftPolicy -I "${host}"
 
-check_types() {
-    local module=$1
-    shift
-    local sources=()
-    local argument
-    for argument in "$@"; do
-        if [[ "${argument}" == *.swift ]]; then sources+=("${argument}"); fi
-    done
-    local dump="${scratch}/${module}.ast"
-    if ! xcrun swiftc -swift-version 6 -warnings-as-errors -strict-concurrency=complete -strict-memory-safety -require-explicit-sendable -warn-implicit-overrides -enforce-exclusivity=checked -enable-upcoming-feature ExistentialAny \
-        -dump-ast -j 4 -module-name "${module}" "$@" > "${dump}" 2>&1; then
-        LC_ALL=C grep -aE ' (error|warning):' "${dump}" >&2
-        return 1
-    fi
-    LC_ALL=C grep -aE '^\(source_file |^ +\((pattern_named|parameter|parameter_list) ' "${dump}" > "${scratch}/bindings"
-    "${scratch}/SwiftPolicy" --types "${sources[@]}" < "${scratch}/bindings"
-}
-
-check_types SwiftPolicy -parse-as-library -I "${host}" "${root}"/Scripts/*.swift "${scenarios}"
+main="${root}/muzika/App/MuzikaApp.swift"
 files=()
-find "${root}/muzika" -type f -name '*.swift' ! -path "${root}/muzika/App/MuzikaApp.swift" -print0 > "${scratch}/inputs"
-while IFS= read -r -d "" file; do files+=("${file}"); done < "${scratch}/inputs"
+find "${root}/muzika" -type f -name '*.swift' -print0 | sort -z > "${scratch}/inputs"
+while IFS= read -r -d "" file; do
+    if [[ "${file}" != "${main}" ]]; then files+=("${file}"); fi
+done < "${scratch}/inputs"
+target=(-target arm64-apple-macosx27.0)
 check_suite() {
-    local suite=$1
-    local sources=("${files[@]}" "${root}/Tests/${suite}/"*.swift)
-    if [[ "${suite}" == Playback ]]; then sources+=(-D MUZIKA_PLAYBACK_TESTS); fi
-    check_types Muzika -parse-as-library -target arm64-apple-macosx27.0 "${sources[@]}"
+    local suite="$1" cache output
+    local options=("${target[@]}")
+    local tests=("${root}/Tests/${suite}/"*.swift)
+    sources=("${tests[@]}" "${files[@]}")
+    case "${suite}" in
+        Architecture)
+            cache="${MUZIKA_ARCHITECTURE_MODULE_CACHE:-}"
+            output=ArchitectureCheck ;;
+        Lyrics)
+            check_types Muzika "${options[@]}"
+            local lyrics="${root}/muzika/Lyrics"
+            sources=("${tests[@]}"
+                "${lyrics}"/{LyricsParser,LyricsTTMLParser,LyricsLoader}.swift
+                "${root}"/muzika/Library/{AudioTrack,AudioCodec,AudioFileMetadata,FLACMetadata,LibraryFileAccess,LibraryScanner,TrackIdentity}.swift
+                "${lyrics}"/{LyricsDocument,LyricsGeometry,LyricsCountdownLayer,LyricsRendering,TimedLyricsScrollView,LyricsPanel,UntimedLyricsScrollDriver}.swift)
+            cache="${MUZIKA_LYRICS_MODULE_CACHE:-}"
+            output=InstrumentalTransitionCheck ;;
+        Performance)
+            cache="${MUZIKA_PERFORMANCE_MODULE_CACHE:-}"
+            output=MuzikaPerformance ;;
+        Playback)
+            options+=(-D MUZIKA_PLAYBACK_TESTS)
+            cache="${MUZIKA_PLAYBACK_MODULE_CACHE:-}"
+            output=ConfirmedPlaybackCheck.app/Contents/MacOS/ConfirmedPlaybackCheck ;;
+        *) exit 2 ;;
+    esac
+    check_types Muzika "${options[@]}"
+    if [[ -z "${build}" ]]; then return; fi
+    options+=(-module-cache-path "${cache:-${build}/module-cache}")
+    if [[ "${2:-}" == --typecheck ]]; then
+        compile_swift -typecheck "${options[@]}"
+    else
+        if [[ "${suite}" == Architecture || "${suite}" == Playback ]]; then
+            options+=(-whole-module-optimization)
+        fi
+        compile_swift -O "${options[@]}" -o "${build}/${output}"
+    fi
 }
 
 case "${1:-}" in
     ""|--test)
-        check_types Muzika -parse-as-library -target arm64-apple-macosx27.0 "${files[@]}" "${root}/muzika/App/MuzikaApp.swift"
+        sources=("${files[@]}" "${main}")
+        check_types Muzika "${target[@]}"
         for suite in Architecture Lyrics Performance Playback; do check_suite "${suite}"; done ;;
-    Architecture|Lyrics|Performance|Playback) check_suite "$1" ;;
-    *) exit 2 ;;
+    *) check_suite "$1" "${3:-}" ;;
 esac
 if [[ "${1:-}" == --test ]]; then
     python3.15 -Werror -I "${root}/Tests/SwiftPolicy/check.py" "${scratch}/SwiftPolicy"

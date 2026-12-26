@@ -1,6 +1,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -22,7 +23,7 @@ class SwiftPolicyTests(unittest.TestCase):
     def setUp(self) -> None:
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        self.root = Path(folder.name)
+        self.root = Path(folder.name).resolve()
         for directory in ("Tests", "Scripts", "muzika", "muzika.xcodeproj"):
             shutil.copytree(ROOT / directory, self.root / directory)
         shutil.copy(ROOT / "Version.xcconfig", self.root)
@@ -40,6 +41,116 @@ class SwiftPolicyTests(unittest.TestCase):
         original = (ROOT / path).read_text()
         self.assertIn(old, original)
         (self.root / path).write_text(original.replace(old, new, 1))
+
+    def test_swift_commands(self) -> None:
+        trace = self.root / "compiler inputs"
+        hooks = self.root / "mock compiler"
+        hooks.write_text(r"""xcrun() {
+    if [[ "$1" == --find && "$2" == swift ]]; then
+        printf '%s\n' /tools/bin/swift
+        return
+    fi
+    if [[ "$1" != swiftc ]]; then return 77; fi
+    shift
+    printf '%s\0' "$@" >> "$TRACE"
+    printf '\0' >> "$TRACE"
+    local previous=""
+    for argument in "$@"; do
+        if [[ "$previous" == -o && "$argument" == */SwiftPolicy ]]; then
+            cp /usr/bin/true "$argument"
+            return
+        fi
+        if [[ "$argument" == -dump-ast ]]; then
+            printf '%s\n' '(source_file "sample.swift"'
+            return
+        fi
+        previous="$argument"
+    done
+    return 79
+}
+""")
+        (self.root / "Scripts/check-tools.sh").write_text('mkdir "$1/report"\n: > "$1/report/checked"\n')
+        env = {**os.environ, "BASH_ENV": str(hooks), "TRACE": str(trace),
+               "TMPDIR": str(self.root), "TEMP_DIR": str(self.root)}
+        strict = ("-swift-version 6 -warnings-as-errors -strict-concurrency=complete -strict-memory-safety "
+                  "-require-explicit-sendable -warn-implicit-overrides -enforce-exclusivity=checked "
+                  "-enable-upcoming-feature ExistentialAny").split()
+        policy = [self.root / "Scripts/SwiftPolicy.swift", self.root / "Tests/Performance/PerformanceScenario.swift"]
+        main = self.root / "muzika/App/MuzikaApp.swift"
+        app = sorted((p for p in (self.root / "muzika").rglob("*.swift") if p != main), key=os.fsencode)
+        suites = {name: sorted((self.root / "Tests" / name).glob("*.swift")) + app for name in RUNNERS}
+        lyrics = sorted((self.root / "Tests/Lyrics").glob("*.swift"))
+        for folder, files in (
+            ("Lyrics", "LyricsParser LyricsTTMLParser LyricsLoader"),
+            ("Library", "AudioTrack AudioCodec AudioFileMetadata FLACMetadata LibraryFileAccess LibraryScanner TrackIdentity"),
+            ("Lyrics", "LyricsDocument LyricsGeometry LyricsCountdownLayer LyricsRendering TimedLyricsScrollView "
+                       "LyricsPanel UntimedLyricsScrollDriver"),
+        ):
+            lyrics.extend(self.root / "muzika" / folder / f"{stem}.swift" for stem in files.split())
+
+        host = "/tools/bin/../lib/swift/host"
+        outputs = {"Architecture": "ArchitectureCheck", "Lyrics": "InstrumentalTransitionCheck",
+                   "Performance": "MuzikaPerformance", "Playback": "ConfirmedPlaybackCheck.app/Contents/MacOS/ConfirmedPlaybackCheck"}
+        for suite in RUNNERS:
+            env[f"MUZIKA_{suite.upper()}_MODULE_CACHE"] = str(self.root / suite)
+
+        def normalize(argument: str) -> str:
+            relative = argument.removeprefix(str(self.root) + "/")
+            return re.sub(r"^muzika-([a-z]+)\.[a-zA-Z0-9]{8}/", r"scratch/\1/", relative)
+
+        def verify(runner: Path, arguments: list[str], ast: list[list[Path]], build: list[Path] | None) -> None:
+            trace.write_bytes(b"")
+            result = subprocess.run(["bash", runner, *arguments], cwd=runner.parent, env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 79 if build else 0, result.stderr)
+            calls = trace.read_text().rstrip("\0").split("\0\0")
+            expected = [policy, policy, *ast] + ([build] if build else [])
+            self.assertEqual(len(calls), len(expected))
+            for index, (call, inputs) in enumerate(zip(calls, expected, strict=True)):
+                command = strict + ["-parse-as-library"]
+                if index == 0:
+                    command.extend(["-I", host, "-L", host, "-Xlinker", "-rpath", "-Xlinker", host,
+                                    "-o", "scratch/swift/SwiftPolicy"])
+                elif index == 1:
+                    command.extend(["-dump-ast", "-j", "4", "-module-name", "SwiftPolicy", "-I", host])
+                else:
+                    final = build is not None and index == len(expected) - 1
+                    typecheck = arguments == ["--typecheck"]
+                    if final:
+                        command.append("-typecheck" if typecheck else "-O")
+                    else:
+                        command.extend(["-dump-ast", "-j", "4", "-module-name", "Muzika"])
+                    command.extend(["-target", "arm64-apple-macosx27.0"])
+                    if inputs == suites["Playback"]:
+                        command.extend(["-D", "MUZIKA_PLAYBACK_TESTS"])
+                    if final:
+                        name = runner.parent.name
+                        command.extend(["-module-cache-path", name])
+                        if not typecheck:
+                            if name in ("Architecture", "Playback"):
+                                command.append("-whole-module-optimization")
+                            command.extend(["-o", f"scratch/{name.lower()}/{outputs[name]}"])
+                command.extend(str(p.relative_to(self.root)) for p in inputs)
+                actual = [normalize(p) for p in call.split("\0")]
+                self.assertEqual(actual, command)
+
+        full = [app + [main], suites["Architecture"], suites["Lyrics"], lyrics, suites["Performance"], suites["Playback"]]
+        verify(self.root / "Scripts/check-swift.sh", [], full, None)
+        (self.root / "Tests/SwiftPolicy/check.py").write_text(
+            'from pathlib import Path\nPath(__file__).with_name("called").touch(exist_ok=False)\n')
+        marker = self.root / "Tests/SwiftPolicy/called"
+        verify(self.root / "Scripts/check-swift.sh", ["--test"], full, None)
+        marker.unlink()
+        run = self.root / "test run"
+        run.mkdir()
+        env["MUZIKA_TEST_RUN"] = str(run)
+        verify(self.root / "Scripts/check-swift.sh", ["--test", str(run)], full, None)
+        self.assertTrue(marker.is_file() and (run / "RunValidator").is_file())
+        for suite in RUNNERS:
+            runner = self.root / "Tests" / suite / "run.sh"
+            checks = [suites[suite], lyrics] if suite == "Lyrics" else [suites[suite]]
+            verify(runner, [] if suite == "Architecture" else ["--build-only"], checks, checks[-1])
+            if suite == "Architecture":
+                verify(runner, ["--typecheck"], checks, checks[-1])
 
     def test_runners_reject_before_compiling(self) -> None:
         path = "Tests/Architecture/Unapproved.swift"
@@ -530,15 +641,13 @@ class SwiftPolicyTests(unittest.TestCase):
         self.assertIn("Probe.swift", result.stderr)
 
     def test_direct_memory_flags(self) -> None:
-        for suite in RUNNERS:
-            path = f"Tests/{suite}/run.sh"
-            for flag in ("-strict-memory-safety", "-strict-concurrency=complete", "-require-explicit-sendable",
-                         "-warn-implicit-overrides", "-enable-upcoming-feature ExistentialAny",
-                         "-enforce-exclusivity=checked"):
-                with self.subTest(suite=suite, flag=flag):
-                    self.replace(path, flag, "")
-                    self.verify(path)
-            shutil.copy(ROOT / path, self.root / path)
+        path = "Scripts/check-swift.sh"
+        for flag in ("-strict-memory-safety", "-strict-concurrency=complete", "-require-explicit-sendable",
+                     "-warn-implicit-overrides", "-enable-upcoming-feature ExistentialAny",
+                     "-enforce-exclusivity=checked"):
+            with self.subTest(flag=flag):
+                self.replace(path, flag, "")
+                self.verify(path)
 
     def test_required_safety_settings(self) -> None:
         for key, value in (("SWIFT_ENFORCE_EXCLUSIVE_ACCESS", "off"), ("SWIFT_DISABLE_SAFETY_CHECKS", "YES"),
@@ -548,11 +657,11 @@ class SwiftPolicyTests(unittest.TestCase):
                 self.verify(key, **{key: value})
 
     def test_runner_cannot_append_unsafe_flags(self) -> None:
-        path = "Tests/Lyrics/run.sh"
-        for flag in ("-enforce-exclusivity=none", "-remove-runtime-asserts", "-disable-availability-checking",
+        path = "Scripts/check-swift.sh"
+        for flag in ("@flags.rsp", '"@flags.rsp"', "-DMUZIKA_PLAYBACK_TESTS", "-enforce-exclusivity=none", "-remove-runtime-asserts", "-disable-availability-checking",
                      "-disable-upcoming-feature ExistentialAny", "-assert-config Unchecked"):
             with self.subTest(flag=flag):
-                self.replace(path, "-parse-as-library", "-parse-as-library " + flag)
+                self.replace(path, "compile_swift -O", "compile_swift -O " + flag)
                 self.verify(path)
 
     def test_standalone_existential(self) -> None:
@@ -586,25 +695,27 @@ class SwiftPolicyTests(unittest.TestCase):
         self.verify("Version.xcconfig")
 
     def test_compiler_invocations(self) -> None:
-        for suite in RUNNERS:
-            path = f"Tests/{suite}/run.sh"
-            for flag in ("-swift-version 5 -warnings-as-errors", "-swift-version 6", "-warnings-as-errors",
-                         "-swift-version 6 -warnings-as-errors -suppress-warnings",
-                         "-swift-version 6 -warnings-as-errors -no-warnings-as-errors",
-                         "-swift-version 6 -warnings-as-errors -Wwarning DeprecatedDeclaration",
-                         "-swift-version 6 -warnings-as-errors -swift-version 5"):
-                with self.subTest(suite=suite, flag=flag):
-                    self.replace(path, "-swift-version 6 -warnings-as-errors -strict-concurrency=complete -strict-memory-safety", flag)
-                    self.verify(path)
-            shutil.copy(ROOT / path, self.root / path)
+        path = "Scripts/check-swift.sh"
+        for flag in ("-swift-version 5 -warnings-as-errors", "-swift-version 6", "-warnings-as-errors",
+                     "-swift-version 6 -warnings-as-errors -suppress-warnings",
+                     "-swift-version 6 -warnings-as-errors -no-warnings-as-errors",
+                     "-swift-version 6 -warnings-as-errors -Wwarning DeprecatedDeclaration",
+                     "-swift-version 6 -warnings-as-errors -swift-version 5"):
+            with self.subTest(flag=flag):
+                self.replace(path, "-swift-version 6 -warnings-as-errors -strict-concurrency=complete -strict-memory-safety", flag)
+                self.verify(path)
 
     def test_extra_invocation_does_not_inherit_other_commands_flags(self) -> None:
-        path = "Tests/Architecture/run.sh"
-        for compiler in ("xcrun swiftc", "/usr/bin/swiftc", '"$toolchain/bin/swiftc"', "true;swiftc"):
-            with self.subTest(compiler=compiler):
-                source = (ROOT / path).read_text()
-                (self.root / path).write_text(source + f"\n{compiler} -typecheck Other.swift\n")
-                self.verify(path)
+        compiler_call = next(line for line in (ROOT / "Scripts/check-swift.sh").read_text().splitlines()
+                             if "xcrun swiftc" in line)
+        for suite in RUNNERS:
+            path = f"Tests/{suite}/run.sh"
+            for compiler in ("xcrun swiftc", "/usr/bin/swiftc", '"$toolchain/bin/swiftc"', "true;swiftc", compiler_call):
+                with self.subTest(suite=suite, compiler=compiler):
+                    source = (ROOT / path).read_text()
+                    (self.root / path).write_text(source + f"\n{compiler} -typecheck Other.swift\n")
+                    self.verify(path)
+            shutil.copy(ROOT / path, self.root / path)
 
     def test_only_real_diagnostic_demotions_are_rejected(self) -> None:
         (self.root / "Tests/Architecture/Strict.swift").write_text(
