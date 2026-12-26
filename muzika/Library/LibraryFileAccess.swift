@@ -55,7 +55,7 @@ nonisolated struct LibraryFileAccess {
     }
 
     @concurrent
-    func readArtwork() async -> (Data?, [SourceUpdate]) {
+    func readArtwork() async -> (AudioFileMetadata.Artwork?, [SourceUpdate]) {
         guard !Task.isCancelled else { return (nil, []) }
         let result = resolve()
         guard let lease = result.lease, !Task.isCancelled else { return (nil, result.updates) }

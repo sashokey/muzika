@@ -25,15 +25,148 @@ nonisolated struct IndexedAudioFile: Codable, Equatable, Sendable {
 }
 
 nonisolated struct LibrarySidecars: Codable, Sendable {
+    private static func ignoresCase(_ url: URL) -> Bool {
+        (try? url.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey]).volumeSupportsCaseSensitiveNames) == false
+    }
+
+    struct Item: Sendable {
+        let key: String
+        let path: String
+        let stamp: LibraryFileStamp?
+        private(set) var ignoresCase = false
+
+        init(_ url: URL, values: URLResourceValues?) {
+            key = url.path
+            path = values?.name.map {
+                url.deletingLastPathComponent().appending(path: $0, directoryHint: .notDirectory).path
+            } ?? key
+            stamp = values.flatMap { LibraryFileStamp($0) }
+        }
+
+        init?(checking candidate: URL, ignoresCase: Bool) {
+            self.ignoresCase = ignoresCase
+            key = candidate.path
+            let keys: Set<URLResourceKey> = [
+                .nameKey, .isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey, .fileIdentifierKey
+            ]
+            let values: URLResourceValues?
+            do {
+                values = try candidate.resourceValues(forKeys: keys)
+            } catch CocoaError.fileReadNoSuchFile, CocoaError.fileNoSuchFile, POSIXError.ENOENT {
+                values = nil
+            } catch {
+                return nil
+            }
+            if let values, values.isRegularFile == true, values.isSymbolicLink != true {
+                let folder = candidate.deletingLastPathComponent()
+                path = values.name.map { folder.appending(path: $0, directoryHint: .notDirectory).path } ?? key
+                stamp = LibraryFileStamp(values)
+            } else {
+                path = key
+                stamp = nil
+            }
+        }
+    }
+
+    struct Update: Sendable {
+        private(set) var artwork: [Item] = []
+        private(set) var lyrics: [Item] = []
+        var baseline: LibrarySidecars?
+
+        init(artwork: [Item], lyrics: [Item]) {
+            self.artwork = artwork
+            self.lyrics = lyrics
+        }
+
+        init(for records: [TemporaryAudioFile]) {
+            var albums: [URL: Bool] = [:]
+            for record in records where !record.file.track.isTemporary {
+                guard !Task.isCancelled else { return }
+                let url = record.file.track.url
+                let album = url.deletingLastPathComponent()
+                let ignoresCase = albums[album] ?? LibrarySidecars.ignoresCase(album)
+                if albums.updateValue(ignoresCase, forKey: album) == nil {
+                    for name in AudioFileMetadata.artworkFilenames where !ignoresCase || name == name.lowercased() {
+                        let file = album.appending(path: name, directoryHint: .notDirectory)
+                        if let item = Item(checking: file, ignoresCase: ignoresCase) { artwork.append(item) }
+                    }
+                }
+                let file = url.deletingPathExtension()
+                let stem = ignoresCase ? album.appending(path: file.lastPathComponent.lowercased(), directoryHint: .notDirectory) : file
+                for suffix in ignoresCase ? ["lrc", "mlrc"] : ["lrc", "LRC", "mlrc", "MLRC"] {
+                    if let item = Item(checking: stem.appendingPathExtension(suffix), ignoresCase: ignoresCase) { lyrics.append(item) }
+                }
+            }
+        }
+    }
+
+    private static func foldedName(in path: String) -> String {
+        guard let slash = path.lastIndex(of: "/") else { return path }
+        let name = path[path.index(after: slash)...]
+        let folded = name.lowercased()
+        return folded == name ? path : path[...slash] + folded
+    }
+
+    struct Reads {
+        private var exact: Set<String> = []
+        private var folded: Set<String> = []
+        private var missingBeforeMigration: Set<String> = []
+        private(set) var originalNames: [String: String] = [:]
+
+        mutating func record(_ items: [Item], against files: Files?) {
+            for item in items {
+                if item.stamp == nil && files?.hasEntries != true { continue }
+                let key = LibrarySidecars.foldedName(in: item.key)
+                let direct = files?.previous(for: item, ignoringCase: false, observed: originalNames)
+                let insensitive = files?.previous(for: item, ignoringCase: true, observed: originalNames)
+                if let insensitive, insensitive.path != key { originalNames[key] = insensitive.path }
+                if direct?.stamp != item.stamp { exact.insert(item.key) }
+                if insensitive?.stamp != item.stamp { folded.insert(key) }
+                if item.stamp == nil && files?.spellings == nil { missingBeforeMigration.insert(key) }
+            }
+        }
+
+        func differs(from item: Item) -> Bool {
+            guard item.ignoresCase else { return exact.contains(item.key) }
+            return folded.contains(item.key) || (item.stamp != nil && missingBeforeMigration.contains(item.key))
+        }
+    }
+
     struct Files: Codable, Sendable {
         private var stamps: [String: LibraryFileStamp]? = [:]
+        private(set) var spellings: [String: String]? = [:]
+
+        var hasEntries: Bool { stamps?.isEmpty == false }
+
+        func previous(
+            for item: Item, ignoringCase: Bool, observed: [String: String]
+        ) -> (path: String, stamp: LibraryFileStamp)? {
+            let key = ignoringCase ? LibrarySidecars.foldedName(in: item.key) : item.key
+            if let stamp = stamps?[key] { return (key, stamp) }
+            guard ignoringCase else { return nil }
+            let original = spellings?[key] ?? observed[key] ?? item.path
+            guard let stamp = stamps?[original] else { return nil }
+            return (original, stamp)
+        }
+
+        mutating func indexOriginalSpellings() {
+            guard spellings == nil else { return }
+            spellings = [:]
+            guard let stamps else { return }
+            for path in stamps.keys {
+                let key = LibrarySidecars.foldedName(in: path)
+                if key != path { spellings?[key] = path }
+            }
+        }
 
         mutating func add(_ url: URL, values: URLResourceValues) {
             guard let stamp = LibraryFileStamp(values) else {
                 stamps = nil
                 return
             }
-            stamps?[url.path] = stamp
+            let path = url.path
+            let key = LibrarySidecars.foldedName(in: path)
+            stamps?[key != path && LibrarySidecars.ignoresCase(url) ? key : path] = stamp
         }
 
         func matches(_ previous: Self?) -> Bool {
@@ -42,11 +175,59 @@ nonisolated struct LibrarySidecars: Codable, Sendable {
 
         mutating func retain(where matches: (String) -> Bool) {
             stamps = stamps?.filter { matches($0.key) }
+            spellings = spellings?.filter { matches($0.value) }
+        }
+
+        mutating func apply(_ items: [Item], loaded: Reads) -> [Item] {
+            var changes: [Item] = []
+            if stamps == nil && !items.isEmpty { stamps = [:] }
+            for item in items {
+                let prior = previous(for: item, ignoringCase: item.ignoresCase, observed: loaded.originalNames)
+                if let prior, prior.path != item.key {
+                    spellings?[item.key] = nil
+                    stamps?[prior.path] = nil
+                    stamps?[item.key] = prior.stamp
+                }
+                if prior?.stamp == item.stamp && !loaded.differs(from: item) { continue }
+                stamps?[item.key] = item.stamp
+                changes.append(item)
+            }
+            return changes
         }
     }
 
     private(set) var artwork = Files()
     private(set) var lyrics = Files()
+
+    fileprivate func prepared(for moves: SourceMoves) -> Self? {
+        guard !moves.isEmpty || artwork.spellings == nil || lyrics.spellings == nil else { return nil }
+        var result = self
+        if !moves.isEmpty { result.retain { !moves.affects($0) } }
+        result.artwork.indexOriginalSpellings()
+        result.lyrics.indexOriginalSpellings()
+        return result
+    }
+
+    mutating func apply(_ update: Update, loadedArtwork: Reads, loadedLyrics: Reads) -> Update {
+        Update(artwork: artwork.apply(update.artwork, loaded: loadedArtwork),
+               lyrics: lyrics.apply(update.lyrics, loaded: loadedLyrics))
+    }
+
+    @concurrent
+    func rechecking(_ updates: [Update], in sources: [LibrarySource]) async -> Self {
+        let opened = sources.map { OpenedSource($0, access: .currentUser) }
+        defer { withExtendedLifetime(opened) {} }
+        func latest(_ item: Item) -> Item {
+            Item(checking: URL(filePath: item.key, directoryHint: .notDirectory), ignoresCase: item.ignoresCase) ?? item
+        }
+        var result = self
+        for update in updates {
+            if Task.isCancelled { break }
+            _ = result.artwork.apply(update.artwork.map(latest), loaded: Reads())
+            _ = result.lyrics.apply(update.lyrics.map(latest), loaded: Reads())
+        }
+        return result
+    }
 
     mutating func retain(where matches: (String) -> Bool) {
         artwork.retain(where: matches)
@@ -278,6 +459,10 @@ private nonisolated struct SourceMoves {
 
     var isEmpty: Bool { moves.isEmpty }
 
+    func affects(_ path: String) -> Bool {
+        moves.contains { $0.original.containsFile(atPath: path) || $0.source.url.containsFile(atPath: path) }
+    }
+
     func relocating(_ aliases: [String: AudioTrack.ID]) -> [String: AudioTrack.ID] {
         guard !isEmpty else { return aliases }
         var result: [String: AudioTrack.ID] = [:]
@@ -479,11 +664,14 @@ nonisolated enum LibraryScanner {
         _ urls: [URL],
         permanent: [String: IndexedAudioFile],
         sources: [LibrarySource],
+        sidecars: LibrarySidecars?,
         aliases: [String: AudioTrack.ID] = [:],
         issues: [LibraryScanIssue] = [],
         musicAccess: MusicLibraryAccess = .currentUser
-    ) async -> (files: [TemporaryAudioFile], errors: LibraryReadErrors, relocation: CatalogRelocation?) {
-        let moves = SourceMoves(sources.map { OpenedSource($0, access: musicAccess) })
+    ) async -> (files: [TemporaryAudioFile], errors: LibraryReadErrors, relocation: CatalogRelocation?, sidecars: LibrarySidecars.Update) {
+        let opened = sources.map { OpenedSource($0, access: musicAccess) }
+        defer { withExtendedLifetime(opened) {} }
+        let moves = SourceMoves(opened)
         let catalog = ScannedFiles(permanent, aliases: aliases, moves: moves)
         var files: [TemporaryAudioFile] = []
         var errors = LibraryReadErrors()
@@ -519,7 +707,11 @@ nonisolated enum LibraryScanner {
                 }
             }
         }
-        return (files, errors, moves.relocation(of: sources, catalog: catalog, issues: issues))
+        var refreshed = LibrarySidecars.Update(for: files)
+        if !moves.isEmpty || files.contains(where: { !$0.file.track.isTemporary }) {
+            refreshed.baseline = sidecars?.prepared(for: moves)
+        }
+        return (files, errors, moves.relocation(of: sources, catalog: catalog, issues: issues), refreshed)
     }
 
     private struct Candidate {

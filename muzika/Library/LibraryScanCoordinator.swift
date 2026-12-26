@@ -14,6 +14,7 @@ final class LibraryScanCoordinator {
     @ObservationIgnored private var pending: (@MainActor () async -> Void)?
     @ObservationIgnored private var deferredChanges: [@MainActor () -> Void] = []
     @ObservationIgnored private var replacements: [AudioTrack.ID: IndexedAudioFile] = [:]
+    @ObservationIgnored private(set) var sidecarUpdates: [LibrarySidecars.Update] = []
     @ObservationIgnored private(set) var movedSources: Set<UUID> = []
 
     func pause() {
@@ -43,6 +44,10 @@ final class LibraryScanCoordinator {
 
     func recordReplacement(_ file: IndexedAudioFile) {
         if isScanning { replacements[file.track.id] = file }
+    }
+
+    func recordSidecars(_ update: LibrarySidecars.Update) {
+        if isScanning { sidecarUpdates.append(update) }
     }
 
     func recordRelocation(_ ids: Set<UUID>) {
@@ -111,6 +116,7 @@ final class LibraryScanCoordinator {
         current = nil
         isSaving = false
         replacements.removeAll()
+        sidecarUpdates.removeAll()
         movedSources.removeAll()
         progress = nil
         let changes = deferredChanges

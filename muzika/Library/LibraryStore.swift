@@ -16,7 +16,9 @@ final class LibraryStore {
     private(set) var lastCompletedScan: Date?
     private(set) var revision = 0
     @ObservationIgnored var onCatalogChange: (() -> Void)?
-    private(set) var lyricsRevision = 0
+    private(set) var lyricsRevision = 0 {
+        didSet { loadedLyrics = LibrarySidecars.Reads() }
+    }
     private(set) var temporaryError: String?
     let artworkCache = LibraryArtworkCache()
 
@@ -30,6 +32,8 @@ final class LibraryStore {
     @ObservationIgnored private var sourceWatcher: LibrarySourceWatcher?
     @ObservationIgnored private var canWriteIndex = false
     @ObservationIgnored private var sidecars: LibrarySidecars?
+    @ObservationIgnored private var loadedLyrics = LibrarySidecars.Reads()
+    @ObservationIgnored private var loadedArtwork = LibrarySidecars.Reads()
     @ObservationIgnored private var aliases: [String: AudioTrack.ID] = [:]
     @ObservationIgnored private var catalogGeneration = 0
 
@@ -114,6 +118,10 @@ final class LibraryStore {
         await scans.run(sources, files: files, aliases: aliases, priorIssues: priorIssues, mode: mode) { report, control in
             var report = report
             report.preserveRelocations(scans.movedSources, sources: sources, files: files, aliases: aliases, issues: scanIssues)
+            if !scans.sidecarUpdates.isEmpty {
+                report.sidecars = await report.sidecars.rechecking(scans.sidecarUpdates, in: report.sources)
+                guard scans.isCurrent(control), !Task.isCancelled else { return }
+            }
             await finishScan(report, mode: mode, control: control)
         }
     }
@@ -144,6 +152,7 @@ final class LibraryStore {
             sources = scannedSources
             publish(indexedFiles)
         } else {
+            if artworkChanged || lyricsChanged { catalogGeneration &+= 1 }
             if mode == .force || artworkChanged { clearArtworkCache() }
             if mode == .force || lyricsChanged { lyricsRevision &+= 1 }
         }
@@ -172,7 +181,7 @@ final class LibraryStore {
             let generation = catalogGeneration
             let registered = sources
             let result = await LibraryScanner.scanTemporary(
-                urls, permanent: files, sources: registered, aliases: aliases, issues: scanIssues
+                urls, permanent: files, sources: registered, sidecars: sidecars, aliases: aliases, issues: scanIssues
             )
             while scans.isSaving {
                 await withCheckedContinuation { continuation in
@@ -182,17 +191,18 @@ final class LibraryStore {
             guard !Task.isCancelled else { return [] }
             guard generation == catalogGeneration, registered == sources else { continue }
             temporaryError = result.errors.summary
-            return applyOpen(result.files, relocation: result.relocation)
+            return applyOpen(result.files, relocation: result.relocation, refreshed: result.sidecars)
         }
         return []
     }
 
-    private func applyOpen(_ records: [TemporaryAudioFile], relocation: CatalogRelocation?) -> [AudioTrack] {
+    private func applyOpen(
+        _ records: [TemporaryAudioFile], relocation: CatalogRelocation?, refreshed: LibrarySidecars.Update
+    ) -> [AudioTrack] {
         if let relocation {
             sources = relocation.sources
             scanIssues = relocation.issues
             aliases = relocation.aliases
-            sidecars = nil
             scans.recordRelocation(relocation.moved)
             sourceWatcher?.watch(sources)
         }
@@ -205,12 +215,23 @@ final class LibraryStore {
                 scans.recordReplacement(record.file)
             }
         }
+        if let baseline = refreshed.baseline { sidecars = baseline }
+        if sidecars == nil { sidecars = LibrarySidecars() }
+        let changes = sidecars?.apply(refreshed, loadedArtwork: loadedArtwork, loadedLyrics: loadedLyrics)
+        let artworkChanged = changes?.artwork.isEmpty == false
+        let lyricsChanged = changes?.lyrics.isEmpty == false
+        if let changes, artworkChanged || lyricsChanged { scans.recordSidecars(changes) }
         if relocation != nil || !updates.isEmpty {
             publish(updates.isEmpty ? catalog : catalog.merging(updates) { _, replacement in replacement })
             persist()
-        } else if records.contains(where: { temporaryFiles[$0.file.track.id] != nil }) {
-            clearArtworkCache()
-            lyricsRevision &+= 1
+        } else {
+            let reopened = records.contains { temporaryFiles[$0.file.track.id] != nil }
+            if reopened || artworkChanged { clearArtworkCache() }
+            if reopened || lyricsChanged { lyricsRevision &+= 1 }
+            if artworkChanged || lyricsChanged {
+                catalogGeneration &+= 1
+                persist()
+            }
         }
         return records.compactMap { record in
             let id = record.file.track.id
@@ -262,8 +283,11 @@ final class LibraryStore {
         let (artwork, updates) = await access.readArtwork()
         guard !Task.isCancelled, revision == artworkRevision else { return nil }
         applySourceUpdates(updates)
-        if let artwork { artworkCache.insert(artwork, for: track.id) }
-        return artwork
+        if let artwork, !track.isTemporary {
+            loadedArtwork.record(artwork.sidecars, against: sidecars?.artwork)
+        }
+        if let data = artwork?.data { artworkCache.insert(data, for: track.id) }
+        return artwork?.data
     }
 
     private func fileAccess(for track: AudioTrack) -> LibraryFileAccess? {
@@ -287,6 +311,7 @@ final class LibraryStore {
     }
 
     func clearArtworkCache() {
+        loadedArtwork = LibrarySidecars.Reads()
         artworkCache.clear()
     }
 
@@ -294,13 +319,21 @@ final class LibraryStore {
         try Task.checkCancellation()
         guard let lease = access(track) else { throw CocoaError(.fileReadNoPermission) }
         defer { withExtendedLifetime(lease) {} }
-        return try await LyricsLoader.load(audioURL: track.url, relatedFileAccess: track.isTemporary)
+        let revision = lyricsRevision
+        let result = try await LyricsLoader.resources(audioURL: track.url, relatedFileAccess: track.isTemporary)
+        guard revision == lyricsRevision else { throw CancellationError() }
+        loadedLyrics.record(result.sidecars, against: sidecars?.lyrics)
+        return result.document
     }
 
     func rawLyrics(for track: AudioTrack) async -> [String]? {
         guard let lease = access(track) else { return nil }
         defer { withExtendedLifetime(lease) {} }
-        return try? await LyricsLoader.indexedText(audioURL: track.url, relatedFileAccess: track.isTemporary)
+        let revision = lyricsRevision
+        guard let result = try? await LyricsLoader.indexedText(audioURL: track.url, relatedFileAccess: track.isTemporary),
+              revision == lyricsRevision else { return nil }
+        loadedLyrics.record(result.sidecars, against: sidecars?.lyrics)
+        return result.text
     }
 
     private func containsRegisteredTrack(_ path: String) -> Bool {

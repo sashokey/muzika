@@ -6,6 +6,13 @@ nonisolated enum LyricsLoader {
 
     @concurrent
     static func load(audioURL: URL, relatedFileAccess: Bool = false) async throws -> LyricsDocument? {
+        try await resources(audioURL: audioURL, relatedFileAccess: relatedFileAccess).document
+    }
+
+    @concurrent
+    static func resources(
+        audioURL: URL, relatedFileAccess: Bool
+    ) async throws -> (document: LyricsDocument?, sidecars: [LibrarySidecars.Item]) {
         try Task.checkCancellation()
         guard audioURL.isFileURL, try audioURL.checkResourceIsReachable(), !audioURL.needsDownload else {
             throw CocoaError(.fileReadNoSuchFile)
@@ -25,19 +32,23 @@ nonisolated enum LyricsLoader {
         let result = saved.map { LyricsParser.merge(base: base, saved: $0) } ?? base
         try Task.checkCancellation()
         if result == nil, let failure = lookup.failure { throw failure }
-        return result
+        return (result, lookup.sidecars)
     }
 
     @concurrent
-    static func indexedText(audioURL: URL, relatedFileAccess: Bool = false) async throws -> [String] {
-        let document = try await load(audioURL: audioURL, relatedFileAccess: relatedFileAccess)
-        return document?.lines.flatMap { [$0.text, $0.translation, $0.pronunciation].compactMap { $0 } } ?? []
+    static func indexedText(
+        audioURL: URL, relatedFileAccess: Bool
+    ) async throws -> (text: [String], sidecars: [LibrarySidecars.Item]) {
+        let loaded = try await resources(audioURL: audioURL, relatedFileAccess: relatedFileAccess)
+        let text = loaded.document?.lines.flatMap { [$0.text, $0.translation, $0.pronunciation].compactMap { $0 } } ?? []
+        return (text, loaded.sidecars)
     }
 
     private struct Lookup {
         let audioURL: URL
         let relatedFileAccess: Bool
         private(set) var failure: (any Error)?
+        private(set) var sidecars: [LibrarySidecars.Item] = []
 
         mutating func document(from read: () async throws -> String?) async throws -> LyricsDocument? {
             try Task.checkCancellation()
@@ -61,22 +72,25 @@ nonisolated enum LyricsLoader {
             let relatedURL = relatedFileAccess ? audioURL : nil
             for name in [suffix, suffix.uppercased()] {
                 let file = stem.appendingPathExtension(name)
-                let candidate = try await document { try readSidecar(at: file, relatedTo: relatedURL) }
+                var item: LibrarySidecars.Item?
+                let candidate = try await document { try readSidecar(at: file, relatedTo: relatedURL, item: &item) }
+                if let item { sidecars.append(item) }
                 if let candidate { return candidate }
             }
             return nil
         }
     }
 
-    private static func readSidecar(at file: URL, relatedTo audioURL: URL?) throws -> String? {
+    private static func readSidecar(at file: URL, relatedTo audioURL: URL?, item: inout LibrarySidecars.Item?) throws -> String? {
         let data: Data
         do {
             if let audioURL {
                 data = try coordinatedData(at: file, relatedTo: audioURL)
             } else {
-                data = try readData(at: file)
+                (data, item) = try readData(at: file)
             }
         } catch CocoaError.fileReadNoSuchFile, CocoaError.fileNoSuchFile, POSIXError.ENOENT {
+            if audioURL == nil { item = LibrarySidecars.Item(file, values: nil) }
             return nil
         }
         if data.starts(with: [0xFF, 0xFE]) || data.starts(with: [0xFE, 0xFF]) {
@@ -97,16 +111,18 @@ nonisolated enum LyricsLoader {
         var error: NSError?
         let coordinator = NSFileCoordinator(filePresenter: presenter)
         unsafe coordinator.coordinate(readingItemAt: file, options: .withoutChanges, error: &error) { coordinatedURL in
-            result = Result { try readData(at: coordinatedURL) }
+            result = Result { try readData(at: coordinatedURL).0 }
         }
         if let error { throw error }
         guard let result else { throw CocoaError(.fileReadUnknown) }
         return try result.get()
     }
 
-    private static func readData(at file: URL) throws -> Data {
+    private static func readData(at file: URL) throws -> (Data, LibrarySidecars.Item) {
         try Task.checkCancellation()
-        let info = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+        let info = try file.resourceValues(forKeys: [
+            .isRegularFileKey, .isSymbolicLinkKey, .nameKey, .fileSizeKey, .contentModificationDateKey, .fileIdentifierKey
+        ])
         guard info.isRegularFile == true, info.isSymbolicLink != true,
               let size = info.fileSize, size > 0, size <= maximumSize else { throw CocoaError(.fileReadCorruptFile) }
         let handle = try FileHandle(forReadingFrom: file)
@@ -114,7 +130,7 @@ nonisolated enum LyricsLoader {
         guard let data = try handle.read(upToCount: maximumSize + 1), data.count <= maximumSize else {
             throw CocoaError(.fileReadCorruptFile)
         }
-        return data
+        return (data, LibrarySidecars.Item(file, values: info))
     }
 }
 

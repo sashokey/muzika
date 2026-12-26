@@ -101,28 +101,39 @@ nonisolated enum AudioFileMetadata {
         return await text(in: items, ["itsk/©lyr", "id3/USLT", "id3/ULT"])
     }
 
+    static let artworkFilenames = ["cover", "folder", "front", "Cover", "Folder", "Front"].flatMap { name in
+        ["jpg", "jpeg", "png"].map { "\(name).\($0)" }
+    }
+
+    struct Artwork: Sendable {
+        let data: Data?
+        var sidecars: [LibrarySidecars.Item] = []
+    }
+
     @concurrent
-    static func artwork(at url: URL) async -> Data? {
+    static func artwork(at url: URL) async -> Artwork? {
         guard !url.needsDownload else { return nil }
         if url.pathExtension.lowercased() == "flac",
            let image = try? FLACMetadata.load(url, includeArtwork: true).artwork {
-            return image
+            return Artwork(data: image)
         }
         let items = await metadata(at: url)
         for item in items where item.commonKey == .commonKeyArtwork ||
             ["itsk/covr", "id3/APIC", "id3/PIC"].contains(item.identifier?.rawValue ?? "") {
-            if let image = try? await item.load(.dataValue), !image.isEmpty { return image }
+            if let image = try? await item.load(.dataValue), !image.isEmpty { return Artwork(data: image) }
         }
         let parent = url.deletingLastPathComponent()
-        for name in ["cover", "folder", "front", "Cover", "Folder", "Front"] {
-            for suffix in ["jpg", "jpeg", "png"] {
-                let file = parent.appending(path: name).appendingPathExtension(suffix)
-                guard let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize,
-                      size > 0, size <= 32 * 1024 * 1024, !file.needsDownload else { continue }
-                if let image = try? Data(contentsOf: file, options: .mappedIfSafe) { return image }
+        var checked: [LibrarySidecars.Item] = []
+        for name in artworkFilenames {
+            let file = parent.appending(path: name, directoryHint: .notDirectory)
+            let info = try? file.resourceValues(forKeys: [.nameKey, .fileSizeKey, .contentModificationDateKey, .fileIdentifierKey])
+            checked.append(LibrarySidecars.Item(file, values: info))
+            guard let size = info?.fileSize, size > 0, size <= 32 * 1024 * 1024, !file.needsDownload else { continue }
+            if let image = try? Data(contentsOf: file, options: .mappedIfSafe) {
+                return Artwork(data: image, sidecars: checked)
             }
         }
-        return nil
+        return Artwork(data: nil, sidecars: checked)
     }
 
     private static func property<T: BitwiseCopyable>(_ file: AudioFileID, _ key: AudioFilePropertyID, default value: T) -> T? {
