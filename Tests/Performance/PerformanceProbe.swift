@@ -41,7 +41,7 @@ private struct ScenarioResult: Encodable {
 enum PerformanceProbe {
     static func main() async {
         let app = NSApplication.shared
-        _ = app.setActivationPolicy(.accessory)
+        _ = app.setActivationPolicy(.prohibited)
         guard usesNativeSeekTracking else {
             await checkAndExit()
             return
@@ -61,6 +61,9 @@ enum PerformanceProbe {
     }
 
     private static func run() async throws {
+        guard NSApplication.shared.activationPolicy() == .prohibited else {
+            throw HomeScrollCheck.Failure("Performance checks must prohibit application activation")
+        }
         let report = URL(filePath: CommandLine.arguments[2])
         let mode = CommandLine.arguments[3]
         var actions: [Action]
@@ -1114,13 +1117,11 @@ enum PerformanceProbe {
             host.frame.size = size
             window.ignoresMouseEvents = true
             window.alphaValue = 0
-            window.orderBack(nil)
         }
 
-        isolated deinit { window.orderOut(nil) }
-
         func checkOffscreen() throws {
-            guard window.alphaValue == 0, !window.isKeyWindow, window.ignoresMouseEvents else {
+            guard !window.isVisible, !window.isKeyWindow, !window.isMainWindow,
+                  window.alphaValue == 0, window.ignoresMouseEvents else {
                 throw HomeScrollCheck.Failure("The scenario window must remain offscreen and ignore pointer input")
             }
         }
