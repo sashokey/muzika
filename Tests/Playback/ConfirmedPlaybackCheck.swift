@@ -75,6 +75,13 @@ private enum ConfirmedPlaybackCheck {
         var errorDescription: String? { message }
     }
 
+    struct Verified {
+        @MainActor
+        init(_ condition: Bool, _ message: String) throws {
+            try require(condition, message)
+        }
+    }
+
     final class Defaults: UserDefaults {
         private var values: [String: Data] = [:]
 
@@ -129,18 +136,19 @@ private enum ConfirmedPlaybackCheck {
         let full = try track(fullURL)
         let excerpt = try track(excerptURL)
         try require((1...4).contains(excerpt.duration), "The boundary clip must last 1–4 seconds")
+        let formats = try loadFormats(in: report)
         let corruptURL = state.appending(path: "unreadable-audio.flac")
         try Data("Not an audio file".utf8).write(to: corruptURL, options: .withoutOverwriting)
         let corrupt = makeTrack(corruptURL, duration: 2, sampleRate: 44_100, channels: 2)
         let reviewOnly = ProcessInfo.processInfo.environment["MUZIKA_PLAYBACK_REVIEW_ONLY"] == "1"
         if reviewOnly {
-            try await reviewPlaybackBoundaries(excerpt, full: full, corrupt: corrupt, report: report, state: state)
+            try await reviewPlaybackBoundaries(excerpt, full: full, corrupt: corrupt, highRate: formats.highRate, state: state)
             return
         }
         let baseline = ProcessInfo.processInfo.environment["MUZIKA_PLAYBACK_CHARACTERIZE_BASELINE"] == "1"
-        if baseline { try await verifyFormats(excerpt, report: report, state: state, baseline: true) }
+        if baseline { try await verifyFormats(excerpt, formats: formats.tracks, state: state, baseline: true) }
         try await gaplessPolicyUsesOnePCMTransport(full, state: state)
-        if !baseline { try await verifyFormats(excerpt, report: report, state: state, baseline: false) }
+        if !baseline { try await verifyFormats(excerpt, formats: formats.tracks, state: state, baseline: false) }
         for gapless in [true, false] {
             try await successorIsSubmittedAfterDrainWhenDisabled(excerpt, full: full, gapless: gapless, state: state)
             try await shortAndEmptyTailAdvanceOnce(excerpt, full: full, gapless: gapless, state: state)
@@ -148,8 +156,8 @@ private enum ConfirmedPlaybackCheck {
             try await queuedSuccessorChangesHonorTheCurrentQueue(excerpt, full: full, corrupt: corrupt,
                                                                 gapless: gapless, state: state)
         }
-        try await compatibilityHandoff(excerpt, report: report, state: state)
-        try await reviewPlaybackBoundaries(excerpt, full: full, corrupt: corrupt, report: report, state: state)
+        _ = try await compatibilityHandoff(excerpt, highRate: formats.highRate, state: state)
+        try await reviewPlaybackBoundaries(excerpt, full: full, corrupt: corrupt, highRate: formats.highRate, state: state)
         print("Confirmed playback checks passed")
     }
 
@@ -274,9 +282,8 @@ private enum ConfirmedPlaybackCheck {
     }
 
     static func reviewPlaybackBoundaries(_ excerpt: AudioTrack, full: AudioTrack, corrupt: AudioTrack,
-                                         report: URL, state: URL) async throws {
-        let highURL = report.appending(path: "media/formats/High-rate.flac")
-        let checks: [(String, () async throws -> Void)] = [
+                                         highRate: AudioTrack, state: URL) async throws {
+        let checks: [(String, () async throws -> Verified)] = [
             ("final PCM buffer acknowledged before stop", {
                 try await verifyFinalBufferCompletion(excerpt, state: state, pause: false)
             }),
@@ -296,9 +303,7 @@ private enum ConfirmedPlaybackCheck {
                 try await verifyMixedRouteFailuresStop(corrupt, state: state)
             }),
             ("route at primed boundary", {
-                if FileManager.default.isReadableFile(atPath: highURL.path) {
-                    try await verifyGaplessToggleAtBoundary(excerpt, highRate: track(highURL), state: state)
-                }
+                try await verifyGaplessToggleAtBoundary(excerpt, highRate: highRate, state: state)
             }),
             ("interrupted output completion", {
                 try await verifyInterruptedCompletion(full, state: state)
@@ -310,10 +315,11 @@ private enum ConfirmedPlaybackCheck {
                 try await verifyRemovalAtBoundary(excerpt, full: full, state: state)
             }),
         ]
+        try require(!checks.isEmpty, "No playback boundary checks registered")
         var failures: [String] = []
         for (name, check) in checks {
             do {
-                try await check()
+                _ = try await check()
                 print("PASS: \(name)")
             } catch {
                 failures.append("\(name): \(error.localizedDescription)")
@@ -323,7 +329,7 @@ private enum ConfirmedPlaybackCheck {
     }
 
     static func verifyAvailabilityChange(_ excerpt: AudioTrack, full: AudioTrack,
-                                         state: URL, paused: Bool) async throws {
+                                         state: URL, paused: Bool) async throws -> Verified {
         let directory = state.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         let folder = directory.appending(path: "external", directoryHint: .isDirectory)
         let file = folder.appending(path: "song.flac")
@@ -348,8 +354,8 @@ private enum ConfirmedPlaybackCheck {
             let position = playback.position
             try manager.moveItem(at: folder, to: directory.appending(path: "unmounted"))
             playback.reconcileLibrary()
-            try require(playback.testTransport?.livePosition == nil && playback.position == position,
-                        "A paused source kept the unavailable transport or lost its resume position")
+            return try Verified(playback.testTransport?.livePosition == nil && playback.position == position,
+                                "A paused source kept the unavailable transport or lost its resume position")
         } else {
             playback.play(excerpt, in: order)
             let expected = playback.queue[1].id
@@ -361,11 +367,11 @@ private enum ConfirmedPlaybackCheck {
             try manager.copyItem(at: full.url, to: file)
             playback.reconcileLibrary()
             try await wait("playing the next available track") { fixture.starts.count >= 2 }
-            try require(fixture.starts[1] == expected, "The reconnected track was skipped after reconciliation")
+            return try Verified(fixture.starts[1] == expected, "The reconnected track was skipped after reconciliation")
         }
     }
 
-    static func verifyFinalBufferCompletion(_ excerpt: AudioTrack, state: URL, pause: Bool) async throws {
+    static func verifyFinalBufferCompletion(_ excerpt: AudioTrack, state: URL, pause: Bool) async throws -> Verified {
         let fixture = try makeFixture(in: state, gapless: true)
         let playback = fixture.playback
         defer {
@@ -386,7 +392,7 @@ private enum ConfirmedPlaybackCheck {
         }
         try await wait("stopping after the last buffer") { !playback.playing }
         try requireFinalBufferPlayed(for: entry)
-        try require(fixture.starts == [entry] && playback.playbackError == nil, "The final buffer restarted playback")
+        return try Verified(fixture.starts == [entry] && playback.playbackError == nil, "The final buffer restarted playback")
     }
 
     static func requireFinalBufferPlayed(for entry: UUID) throws {
@@ -397,7 +403,7 @@ private enum ConfirmedPlaybackCheck {
         try require(completed == final, "Stopped with \(completed) of \(final) frames acknowledged")
     }
 
-    static func verifyOfflineCompletion(_ excerpt: AudioTrack, state: URL) async throws {
+    static func verifyOfflineCompletion(_ excerpt: AudioTrack, state: URL) async throws -> Verified {
         let library = LibraryStore(storageURL: state.appending(path: "offline-library.json"))
         let playback = PlaybackController(library: library, defaults: Defaults(), mode: .offline)
         defer { playback.dismiss() }
@@ -408,11 +414,11 @@ private enum ConfirmedPlaybackCheck {
             try require(ContinuousClock.now < deadline, "Offline playback waited for device output")
             if try !playback.renderOffline() { await Task.yield() }
         }
-        try require(playback.playbackError == nil && abs(playback.livePosition - excerpt.duration) < 0.001,
-                    "Offline playback did not reach the final frame")
+        return try Verified(playback.playbackError == nil && abs(playback.livePosition - excerpt.duration) < 0.001,
+                            "Offline playback did not reach the final frame")
     }
 
-    static func verifyMixedRouteFailuresStop(_ corrupt: AudioTrack, state: URL) async throws {
+    static func verifyMixedRouteFailuresStop(_ corrupt: AudioTrack, state: URL) async throws -> Verified {
         let otherURL = state.appending(path: "unreadable-high-rate.flac")
         try Data("Not a high-rate audio file".utf8).write(to: otherURL, options: .withoutOverwriting)
         let other = makeTrack(otherURL, duration: 2, sampleRate: 96_000, channels: 2)
@@ -421,11 +427,15 @@ private enum ConfirmedPlaybackCheck {
         defer { playback.dismiss() }
         playback.repeatMode = .all
         playback.play(corrupt, in: [corrupt, other])
+        try require(playback.playing && playback.confirmedUsesPCM && playback.current?.id == corrupt.id,
+                    "The first corrupt file did not start on the PCM route")
         try await wait("stopping after both incompatible-route files failed") { !playback.playing }
-        try require(fixture.starts.isEmpty, "A corrupt file produced a track start")
+        try require(playback.current?.id == other.id && playback.testTransport is QueuePlayback && playback.playbackError != nil,
+                    "The second corrupt file did not fail on the native route")
+        return try Verified(fixture.starts.isEmpty, "A corrupt file produced a track start")
     }
 
-    static func verifyGaplessToggleAtBoundary(_ excerpt: AudioTrack, highRate: AudioTrack, state: URL) async throws {
+    static func verifyGaplessToggleAtBoundary(_ excerpt: AudioTrack, highRate: AudioTrack, state: URL) async throws -> Verified {
         let fixture = try makeFixture(in: state, gapless: true)
         let playback = fixture.playback
         defer {
@@ -441,12 +451,13 @@ private enum ConfirmedPlaybackCheck {
         ConfirmedPlaybackTrace.successorClockID = successor
         playback.gapless = false
         ConfirmedPlaybackTrace.successorClockID = nil
-        try require(playback.currentEntryID == successor && !playback.confirmedUsesPCM,
-                    "The newly current high-rate track missed the native route")
+        let route = try Verified(playback.currentEntryID == successor && !playback.confirmedUsesPCM,
+                                 "The newly current high-rate track missed the native route")
         try await wait("rendering after the boundary route switch") { playback.isRendering }
+        return route
     }
 
-    static func verifyInterruptedCompletion(_ full: AudioTrack, state: URL) async throws {
+    static func verifyInterruptedCompletion(_ full: AudioTrack, state: URL) async throws -> Verified {
         let fixture = try makeFixture(in: state, gapless: false)
         let playback = fixture.playback
         defer { playback.dismiss() }
@@ -457,10 +468,10 @@ private enum ConfirmedPlaybackCheck {
         }
         try require(positions.after <= positions.before + 0.04, "Discarded scheduled frames advanced the playhead")
         try await wait("recovering the audio engine") { playback.isRendering && playback.livePosition > positions.before + 0.05 }
-        try require(fixture.starts.count == 1, "An output restart duplicated track history")
+        return try Verified(fixture.starts.count == 1, "An output restart duplicated track history")
     }
 
-    static func verifyPausedHandoffResumes(_ excerpt: AudioTrack, full: AudioTrack, state: URL) async throws {
+    static func verifyPausedHandoffResumes(_ excerpt: AudioTrack, full: AudioTrack, state: URL) async throws -> Verified {
         let fixture = try makeFixture(in: state, gapless: false)
         let playback = fixture.playback
         defer {
@@ -477,10 +488,10 @@ private enum ConfirmedPlaybackCheck {
         playback.togglePlayback()
         ConfirmedPlaybackTrace.heldSourceID = nil
         try await wait("resuming the pending successor") { fixture.starts.last == order[1] }
-        try require(fixture.starts == order, "Resuming replayed the already drained occurrence")
+        return try Verified(fixture.starts == order, "Resuming replayed the already drained occurrence")
     }
 
-    static func verifyRemovalAtBoundary(_ excerpt: AudioTrack, full: AudioTrack, state: URL) async throws {
+    static func verifyRemovalAtBoundary(_ excerpt: AudioTrack, full: AudioTrack, state: URL) async throws -> Verified {
         let fixture = try makeFixture(in: state, gapless: false)
         let playback = fixture.playback
         defer {
@@ -502,14 +513,11 @@ private enum ConfirmedPlaybackCheck {
         playback.seek(to: excerpt.duration - 0.12)
         try await wait("removing a successor as its output node starts") { removedAtStart }
         try await wait("playing the current queue after the removal") { fixture.starts.last == replacement.id }
-        try require(fixture.starts == [first.id, replacement.id] && playback.currentEntryID == replacement.id,
-                    "A removed occurrence reached presentation or history")
+        return try Verified(fixture.starts == [first.id, replacement.id] && playback.currentEntryID == replacement.id,
+                            "A removed occurrence reached presentation or history")
     }
 
-    static func compatibilityHandoff(_ excerpt: AudioTrack, report: URL, state: URL) async throws {
-        let url = report.appending(path: "media/formats/High-rate.flac")
-        guard FileManager.default.isReadableFile(atPath: url.path) else { return }
-        let highRate = try track(url)
+    static func compatibilityHandoff(_ excerpt: AudioTrack, highRate: AudioTrack, state: URL) async throws -> Verified {
         let fixture = try makeFixture(in: state, gapless: false)
         let playback = fixture.playback
         defer { playback.dismiss() }
@@ -519,14 +527,31 @@ private enum ConfirmedPlaybackCheck {
         try await wait("handing off to the native high-rate route") { fixture.starts.last == order[1] }
         try require(!playback.confirmedUsesPCM, "High-rate handoff lost native playback")
         try await wait("returning to PCM for normal-rate stereo") { fixture.starts.last == order[2] }
-        try require(playback.confirmedUsesPCM && fixture.starts == order, "Mixed queue skipped or duplicated an occurrence")
+        return try Verified(playback.confirmedUsesPCM && fixture.starts == order, "Mixed queue skipped or duplicated an occurrence")
     }
 
-    static func verifyFormats(_ excerpt: AudioTrack, report: URL, state: URL, baseline: Bool) async throws {
+    static func loadFormats(in report: URL) throws -> (tracks: [AudioTrack], highRate: AudioTrack) {
         let directory = report.appending(path: "media/formats")
-        let urls = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
-        let tracks = try [excerpt] + urls.sorted { $0.path < $1.path }.map(track)
-        for audio in tracks {
+        let urls: [URL]
+        do {
+            urls = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        } catch {
+            throw Failure(message: "formats directory could not be read. \(error.localizedDescription)")
+        }
+        let tracks = try urls.sorted { $0.path < $1.path }.map(track)
+        guard let highRate = tracks.first(where: { $0.url.lastPathComponent == "High-rate.flac" }),
+              let rate = highRate.sampleRate, rate > 48_000, highRate.channels == 2 else {
+            throw Failure(message: "High-rate.flac must contain high-rate stereo audio")
+        }
+        guard let stereo = tracks.first(where: { $0.url.lastPathComponent == "Stereo.wav" }),
+              stereo.sampleRate == 48_000, stereo.channels == 2 else {
+            throw Failure(message: "Stereo.wav must contain 48 kHz stereo audio")
+        }
+        return (tracks, highRate)
+    }
+
+    static func verifyFormats(_ excerpt: AudioTrack, formats: [AudioTrack], state: URL, baseline: Bool) async throws {
+        for audio in [excerpt] + formats {
             let multichannel = (audio.channels ?? 0) > 2
             for spatial in (multichannel || audio.id == excerpt.id ? [false, true] : [false]) {
                 for gapless in [true, false] {
@@ -551,8 +576,15 @@ private enum ConfirmedPlaybackCheck {
     }
 
     static func track(_ url: URL) throws -> AudioTrack {
-        let file = try AVAudioFile(forReading: url)
+        let file: AVAudioFile
+        do {
+            file = try AVAudioFile(forReading: url)
+        } catch {
+            throw Failure(message: "\(url.lastPathComponent) could not be read. \(error.localizedDescription)")
+        }
         let format = file.fileFormat
+        try require(file.length > 0 && format.sampleRate.isFinite && format.sampleRate > 0 && format.channelCount > 0,
+                    "\(url.lastPathComponent) has no playable frames")
         return makeTrack(url, duration: Double(file.length) / format.sampleRate,
                          sampleRate: format.sampleRate, channels: Int(format.channelCount))
     }

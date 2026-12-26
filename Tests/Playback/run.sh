@@ -56,5 +56,9 @@ if [[ "${mode}" == --build-only ]]; then
     printf '%s\n' "${app}"
     exit 0
 fi
+player="${app}/Contents/MacOS/ConfirmedPlaybackCheck"
+if [[ "${mode}" == --fixtures ]]; then
+    bash "${root}/Tests/Playback/check-fixtures.sh" "${player}" "$2" "$3" "${formats}" "${scratch}/negative"
+fi
 state="$(mktemp -d "$4/transport.XXXXXXXX")"
-"${app}/Contents/MacOS/ConfirmedPlaybackCheck" "$2" "$3" "$4" "${state}"
+"${player}" "$2" "$3" "$4" "${state}"
