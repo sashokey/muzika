@@ -20,7 +20,7 @@ nonisolated struct LyricsScrollGeometry: Sendable {
         anchor = Self.centeredInsets(viewportHeight: viewportHeight, topOverflow: topOverflow).top
         gapExtent = 28 + spacing
         topInset = anchor + (hasLeadingGap ? gapExtent : 0)
-        bottomInset = max(0, viewportHeight - anchor - topOverflow)
+        bottomInset = max(0, viewportHeight - anchor - min(topOverflow, heights.last ?? 0))
         var next: CGFloat = 0
         origins = heights.map { height in
             defer { next += height + spacing }

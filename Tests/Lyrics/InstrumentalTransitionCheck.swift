@@ -240,6 +240,7 @@ private struct InstrumentalTransitionCheck {
                    "Reduce Motion must stop the scroll stagger")
         try await checkPlaybackClock(view, in: window, lyrics: phrases)
         try checkCenteredInsets()
+        try await checkTimedAnchors()
         try await checkUntimedScroll()
     }
 
@@ -657,6 +658,64 @@ private struct InstrumentalTransitionCheck {
         window.setContentSize(NSSize(width: 460, height: 564))
         let resized = try await waitForScroll(to: 1)
         try checkInkInset(.bottom, expected: 216, in: resized, host: host)
+    }
+
+    private func checkTimedAnchors() async throws {
+        let cases: [(overflow: CGFloat, start: Double, scale: Double, last: String)] = [
+            (0, 0, 1, "Last"), (0, 5, 0.8, "Last"), (52, 0, 1, "Last"),
+            (52, 5, 0.8, "Last"), (52, 5, 1.4, "Last\nline")
+        ]
+        for sample in cases {
+            let view = TimedLyricsScrollView(frame: CGRect(x: 0, y: 0, width: 460, height: 400))
+            defer { view.stop() }
+            let document = LyricsDocument(lines: (0..<3).map { index in
+                let start = sample.start + Double(index)
+                return LyricsLine(id: index, text: index == 2 ? sample.last : "Row", start: start, end: start + 1)
+            })
+            func apply(_ time: Double) {
+                view.configure(TimedLyricsConfiguration(
+                    document: document, position: { time }, pausedPosition: time, playing: false, offset: 0,
+                    textSize: sample.scale, blur: false, reduceMotion: true, topOverflow: sample.overflow, seek: { _ in }
+                ))
+                view.layoutSubtreeIfNeeded()
+            }
+            func layers() -> [CALayer] {
+                (view.documentView?.layer?.sublayers?.first?.sublayers ?? []).sorted { $0.frame.minY < $1.frame.minY }
+            }
+            func check(_ layer: CALayer?, _ name: String) throws {
+                let y = screenY(try require(layer, "Missing \(name)"), in: view)
+                let anchor = (view.contentSize.height + sample.overflow) * 0.36 - sample.overflow
+                try expect(abs(y - anchor) < 0.75, "\(name) at \(y) cannot reach \(anchor) for \(sample)")
+            }
+
+            apply(0)
+            let deadline = ContinuousClock.now + .seconds(2)
+            let count = sample.start > 0 ? 4 : 3
+            while layers().count < count && .now < deadline {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            try expect(layers().count == count, "Missing initial lyrics or countdown")
+            if sample.start > 0 { try check(layers().first, "Initial countdown") }
+            apply(sample.start)
+            try check(layers().first, "First line")
+            apply(sample.start + 2)
+            try check(layers().last, "Last line")
+            for height: CGFloat in [520, 280] {
+                view.setFrameSize(NSSize(width: 460, height: height))
+                apply(sample.start + 2)
+                try expect(view.contentSize.height == height, "Lyrics viewport did not resize")
+                try check(layers().last, "Last line after resizing")
+            }
+        }
+
+        let ranges: [(overflow: CGFloat, lastHeight: CGFloat, extra: CGFloat)] = [(0, 26, 26), (52, 26, 0), (52, 84, 32)]
+        for sample in ranges {
+            let geometry = LyricsScrollGeometry(heights: [26, 26, sample.lastHeight], spacing: 15, viewportHeight: 400,
+                                                topOverflow: sample.overflow, hasLeadingGap: false)
+            let maximum = geometry.contentHeight(gapBefore: nil) - 400
+            let extra = maximum - geometry.offset(forRow: 2, gapBefore: nil)
+            try expect(abs(extra - sample.extra) < 0.01, "Unexpected manual scroll range after the last line for \(sample)")
+        }
     }
 
     private func checkCenteredInsets() throws {
