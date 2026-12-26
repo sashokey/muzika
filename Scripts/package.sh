@@ -1,5 +1,6 @@
 #!/bin/bash
 set -euo pipefail
+export PATH="/opt/homebrew/bin:${PATH}"
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 output="${1:?Usage: bash Scripts/package.sh OUTPUT_DIRECTORY}"
@@ -50,5 +51,11 @@ if taskAccess="$(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.get-task-
     test "${taskAccess}" = false
 fi
 
+target="$(cd "${scratch}/build/Build/Intermediates.noindex/muzika.build/Release/muzika.build" && pwd -P)"
+verified="$(python3.15 -Werror -I "${root}/Scripts/check_membership.py" --package "${target}" "${app}/Contents/Resources")"
+if [[ "${verified}" != --package ]]; then
+    printf '%s\n' 'Incomplete package membership checks' >&2
+    exit 1
+fi
 ln "${archive}" "${output}/${name}"
 printf '%s\n' "${output}/${name}"

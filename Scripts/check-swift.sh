@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 
-root="$(cd "$(dirname "$0")/.." && pwd)"
+root="$(cd "$(dirname "$0")/.." && pwd -P)"
 export LC_ALL=C
 build=""
 case "${1:-}:$#" in
@@ -36,11 +36,18 @@ compile_swift() {
 }
 
 check_types() {
-    local module=$1
+    local role=$1 module=Muzika
+    if [[ "${role}" == SwiftPolicy ]]; then module=SwiftPolicy; fi
     shift
     compile_swift -dump-ast -j 4 -module-name "${module}" "$@"
     grep -aE '^\(source_file |^ +\((pattern_named|parameter|parameter_list) ' "${log}" > "${scratch}/bindings"
     "${scratch}/SwiftPolicy" --types "${sources[@]}" < "${scratch}/bindings"
+    local verified
+    verified="$(python3.15 -Werror -I "${root}/Scripts/check_membership.py" "${role}" "${log}" "${sources[@]}")"
+    if [[ "${verified}" != "${role}" ]]; then
+        printf '%s\n' 'Incomplete source membership checks' >&2
+        exit 1
+    fi
 }
 
 swift="$(xcrun --find swift)"
@@ -74,7 +81,7 @@ check_suite() {
             cache="${MUZIKA_ARCHITECTURE_MODULE_CACHE:-}"
             output=ArchitectureCheck ;;
         Lyrics)
-            check_types Muzika "${options[@]}"
+            check_types LyricsWide "${options[@]}"
             local lyrics="${root}/muzika/Lyrics"
             sources=("${tests[@]}"
                 "${lyrics}"/{LyricsParser,LyricsTTMLParser,LyricsLoader}.swift
@@ -91,7 +98,7 @@ check_suite() {
             output=ConfirmedPlaybackCheck.app/Contents/MacOS/ConfirmedPlaybackCheck ;;
         *) exit 2 ;;
     esac
-    check_types Muzika "${options[@]}"
+    check_types "${suite}" "${options[@]}"
     if [[ -z "${build}" ]]; then return; fi
     options+=(-module-cache-path "${cache:-${build}/module-cache}")
     if [[ "${2:-}" == --typecheck ]]; then
@@ -107,7 +114,7 @@ check_suite() {
 case "${1:-}" in
     ""|--test)
         sources=("${files[@]}" "${main}")
-        check_types Muzika "${target[@]}"
+        check_types App "${target[@]}"
         for suite in Architecture Lyrics Performance Playback; do check_suite "${suite}"; done ;;
     *) check_suite "$1" "${3:-}" ;;
 esac

@@ -182,6 +182,8 @@ enum BuildPolicy {
             case "SWIFT_SUPPRESS_WARNINGS" where value != "NO",
                  "SWIFT_WARNINGS_AS_WARNINGS_GROUPS" where !value.isEmpty,
                  "ADDITIONAL_SWIFT_DRIVER_FLAGS" where !value.isEmpty,
+                 "EXCLUDED_SOURCE_FILE_NAMES" where !value.isEmpty,
+                 "INCLUDED_SOURCE_FILE_NAMES" where !value.isEmpty,
                  "SWIFT_OPTIMIZATION_LEVEL" where value.contains("-Ounchecked"):
                 throw Violation(path, "Disallowed \(setting) = \(value)")
             default: break
@@ -199,13 +201,31 @@ enum BuildPolicy {
               let configs = objects[list]?["buildConfigurations"] as? [String], !configs.isEmpty else {
             throw Violation(path, "Cannot read project configurations")
         }
-        guard let targets = objects[rootID]?["targets"] as? [String], !targets.isEmpty else {
-            throw Violation(path, "Missing build targets")
+        let roots = ["muzika"]
+        let inputs = (["Scripts", "Tests"] + roots + [path, "Version.xcconfig"]).map { "$(SRCROOT)/" + $0 }
+        let groups = objects.filter { $0.value["isa"] as? String == "PBXFileSystemSynchronizedRootGroup" }
+        guard let targets = objects[rootID]?["targets"] as? [String], targets.count == 1,
+              objects.values.filter({ $0["isa"] as? String == "PBXNativeTarget" }).count == 1,
+              let main = objects[rootID]?["mainGroup"] as? String,
+              let children = objects[main]?["children"] as? [String],
+              objects[main]?["path"] == nil, objects[main]?["sourceTree"] as? String == "<group>",
+              objects[rootID]?["projectDirPath"] as? String == "", objects[rootID]?["projectRoot"] as? String == "",
+              groups.count == roots.count,
+              !objects.values.contains(where: { ($0["isa"] as? String)?.hasSuffix("ExceptionSet") == true }) else {
+            throw Violation(path, "Expected one target with synchronized source roots")
         }
         for target in targets {
-            guard let phases = objects[target]?["buildPhases"] as? [String],
+            guard objects[target]?["isa"] as? String == "PBXNativeTarget",
+                  let ids = objects[target]?["fileSystemSynchronizedGroups"] as? [String],
+                  ids == children.filter({ groups[$0] != nil }),
+                  ids.compactMap({ groups[$0]?["path"] as? String }) == roots, ids.count == roots.count,
+                  groups.values.allSatisfy({ $0.count == 3 && $0["sourceTree"] as? String == "<group>" }),
+                  let phases = objects[target]?["buildPhases"] as? [String], phases.count == 4,
+                  phases.compactMap({ objects[$0]?["isa"] as? String }) ==
+                    ["PBXShellScriptBuildPhase", "PBXSourcesBuildPhase", "PBXFrameworksBuildPhase", "PBXResourcesBuildPhase"],
+                  phases.allSatisfy({ (objects[$0]?["files"] as? [String])?.isEmpty == true }),
                   let first = phases.first, let policy = objects[first],
-                  policy["isa"] as? String == "PBXShellScriptBuildPhase",
+                  policy["inputPaths"] as? [String] == inputs,
                   policy["alwaysOutOfDate"] as? String == "1",
                   policy["runOnlyForDeploymentPostprocessing"] as? String == "0",
                   policy["buildActionMask"] as? String == "2147483647",
@@ -280,13 +300,25 @@ enum BuildPolicy {
         guard executable.filter({ $0.contains(/\bswiftc\b/) }) == (gate ? [compiler] : []) else {
             throw Violation(path, "Use only the shared strict Swift compiler invocation")
         }
+        if path == "Scripts/package.sh" {
+            let check = #"verified="$(python3.15 -Werror -I "${root}/Scripts/check_membership.py" --package "${target}" "${app}/Contents/Resources")""#
+            guard let validation = executable.firstIndex(of: check),
+                  executable.contains(#"if [[ "${verified}" != --package ]]; then"#),
+                  let publish = executable.firstIndex(of: #"ln "${archive}" "${output}/${name}""#), validation < publish else {
+                throw Violation(path, "Verify Xcode sources and packaged resources before delivery")
+            }
+        }
         if gate {
             let all = suites.joined(separator: " ")
             guard executable.contains(#""${scratch}/SwiftPolicy" "${root}""#),
                   executable.contains(#"bash "${root}/Scripts/check-tools.sh" "${scratch}""#),
                   executable.contains(#""${scratch}/SwiftPolicy" --types "${sources[@]}" < "${scratch}/bindings""#),
                   executable.contains(#"local tests=("${root}/Tests/${suite}/"*.swift)"#),
-                  executable.filter({ $0 == #"check_types Muzika "${options[@]}""# }).count == 2,
+                  executable.contains(#"verified="$(python3.15 -Werror -I "${root}/Scripts/check_membership.py" "${role}" "${log}" "${sources[@]}")""#),
+                  executable.contains(#"if [[ "${verified}" != "${role}" ]]; then"#),
+                  executable.contains(#"check_types App "${target[@]}""#),
+                  executable.contains(#"check_types LyricsWide "${options[@]}""#),
+                  executable.contains(#"check_types "${suite}" "${options[@]}""#),
                   executable.contains(#"for suite in \#(all); do check_suite "${suite}"; done ;;"#) else {
                 throw Violation(path, "Missing mandatory analysis")
             }
@@ -359,7 +391,7 @@ func check(_ root: URL) throws {
         }
     }
     let runners = BuildPolicy.suites.map { "Tests/\($0)/run.sh" }
-    for path in runners + ["Tests/run.sh", "Scripts/check-swift.sh", "Scripts/check-tools.sh"] {
+    for path in runners + ["Tests/run.sh", "Scripts/check-swift.sh", "Scripts/check-tools.sh", "Scripts/check_membership.py", "Scripts/package.sh"] {
         guard FileManager.default.fileExists(atPath: root.appending(path: path).path) else {
             throw Violation(path, "Missing checks")
         }
@@ -387,13 +419,14 @@ private func frameworkParameter(file: String, location: String, parameter: Strin
 
 func checkTypes(_ files: [String]) throws {
     var pending = Set(files)
+    guard pending.count == files.count else { throw Violation("SwiftPolicy", "Duplicate Swift input") }
     var current = ""
     var parameterList = ""
     var observedBindings = false
     while let line = readLine() {
         if line.hasPrefix("(source_file ") {
             current = String(line.dropFirst(14).dropLast())
-            pending.remove(current)
+            guard pending.remove(current) != nil else { throw Violation(current, "Duplicate or unexpected Swift source") }
             parameterList = ""
         } else if line.contains("(parameter_list ") {
             parameterList = line

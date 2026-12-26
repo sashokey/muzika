@@ -18,7 +18,7 @@ SPECTRUM = "muzika/Playback/FrequencySpectrum.swift"
 RUNNERS = ("Architecture", "Lyrics", "Performance", "Playback")
 
 
-class SwiftPolicyTests(unittest.TestCase):
+class PolicyFixture(unittest.TestCase):
     @override
     def setUp(self) -> None:
         folder = tempfile.TemporaryDirectory()
@@ -42,6 +42,8 @@ class SwiftPolicyTests(unittest.TestCase):
         self.assertIn(old, original)
         (self.root / path).write_text(original.replace(old, new, 1))
 
+
+class SwiftPolicyTests(PolicyFixture):
     def test_swift_commands(self) -> None:
         trace = self.root / "compiler inputs"
         hooks = self.root / "mock compiler"
@@ -70,6 +72,11 @@ class SwiftPolicyTests(unittest.TestCase):
 }
 """)
         (self.root / "Scripts/check-tools.sh").write_text('mkdir "$1/report"\n: > "$1/report/checked"\n')
+        verifier = self.root / "Scripts/check_membership.py"
+        roles = self.root / "checked roles"
+        verifier.write_text('import sys\nfrom pathlib import Path\n'
+                            'with (Path(__file__).parents[1] / "checked roles").open("a") as stream:\n'
+                            '    print(sys.argv[1], file=stream)\nprint(sys.argv[1])\n')
         env = {**os.environ, "BASH_ENV": str(hooks), "TRACE": str(trace),
                "TMPDIR": str(self.root), "TEMP_DIR": str(self.root)}
         strict = ("-swift-version 6 -warnings-as-errors -strict-concurrency=complete -strict-memory-safety "
@@ -100,11 +107,20 @@ class SwiftPolicyTests(unittest.TestCase):
 
         def verify(runner: Path, arguments: list[str], ast: list[list[Path]], build: list[Path] | None) -> None:
             trace.write_bytes(b"")
+            roles.write_text("")
             result = subprocess.run(["bash", runner, *arguments], cwd=runner.parent, env=env, capture_output=True, text=True)
             self.assertEqual(result.returncode, 79 if build else 0, result.stderr)
             calls = trace.read_text().rstrip("\0").split("\0\0")
             expected = [policy, policy, *ast] + ([build] if build else [])
             self.assertEqual(len(calls), len(expected))
+            if build is None:
+                names = ["App", "Architecture", "LyricsWide", "Lyrics", "Performance", "Playback"]
+            elif runner.parent.name == "Lyrics":
+                names = ["LyricsWide", "Lyrics"]
+            else:
+                names = [runner.parent.name]
+            expected_roles = ["SwiftPolicy", *names]
+            self.assertEqual(roles.read_text().splitlines(), expected_roles)
             for index, (call, inputs) in enumerate(zip(calls, expected, strict=True)):
                 command = strict + ["-parse-as-library"]
                 if index == 0:
@@ -151,6 +167,11 @@ class SwiftPolicyTests(unittest.TestCase):
             verify(runner, [] if suite == "Architecture" else ["--build-only"], checks, checks[-1])
             if suite == "Architecture":
                 verify(runner, ["--typecheck"], checks, checks[-1])
+
+        verifier.write_text("raise SystemExit(0)\n")
+        partial = subprocess.run(["bash", self.root / "Scripts/check-swift.sh"], env=env, capture_output=True, text=True)
+        self.assertNotEqual(partial.returncode, 0)
+        self.assertIn("Incomplete source membership checks", partial.stderr)
 
     def test_runners_reject_before_compiling(self) -> None:
         path = "Tests/Architecture/Unapproved.swift"
@@ -317,7 +338,7 @@ class SwiftPolicyTests(unittest.TestCase):
                 self.assertNotIn("continued after warning", result.stderr)
 
     def test_untyped_sources(self) -> None:
-        (self.root / "Scripts/Probe.py").write_text(
+        (self.root / "Tests/SwiftPolicy/check.py").write_text(
             "from typing import Any\nimport json\nfrom missing_package import Record\n"
             "def untyped(value): return value\n"
             "def explicit(value: Any) -> int: return 1\n"
@@ -325,27 +346,29 @@ class SwiftPolicyTests(unittest.TestCase):
             "inferred = json.loads('1')\n")
         result = subprocess.run(["bash", self.root / "Scripts/check-swift.sh"], capture_output=True, text=True)
         self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Tests/SwiftPolicy/check.py:", result.stderr)
         for diagnostic in ("no-untyped-def", "explicit-any", "no-any-unimported", "has type"):
             self.assertIn(diagnostic, result.stderr + result.stdout)
 
     def run_python_probe(self, source: str) -> subprocess.CompletedProcess[str]:
-        (self.root / "Scripts/Probe.py").write_text(source)
+        (self.root / "Tests/SwiftPolicy/check.py").write_text(source)
+        self.verify()
         return subprocess.run(["bash", self.root / "Scripts/check-swift.sh"], capture_output=True, text=True)
 
     def test_no_type_check_is_rejected(self) -> None:
         result = self.run_python_probe("from typing import no_type_check\n@no_type_check\ndef read() -> int: return 'bad'\n")
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("Probe.py", result.stderr + result.stdout)
+        self.assertIn("Tests/SwiftPolicy/check.py:1: unchecked typing import", result.stderr)
 
     def test_cast_cannot_mask_unchecked_data(self) -> None:
-        result = self.run_python_probe("import json, typing\nvalue = typing.cast(int, json.loads('false'))\n")
+        result = self.run_python_probe("import json, typing\nvalue: object = typing.cast(int, json.loads('false'))\n")
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("Probe.py", result.stderr + result.stdout)
+        self.assertIn("Tests/SwiftPolicy/check.py:2: unchecked typing directive", result.stderr)
 
     def test_annotation_cannot_mask_unchecked_data(self) -> None:
         result = self.run_python_probe("import json\nvalue: int = json.loads('false')\n")
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("Probe.py", result.stderr + result.stdout)
+        self.assertIn("Tests/SwiftPolicy/check.py:2: validate dynamic data as object before narrowing", result.stderr)
 
     def test_unchecked_defaults(self) -> None:
         for prefix in ("", "*, "):
@@ -353,18 +376,20 @@ class SwiftPolicyTests(unittest.TestCase):
                 result = self.run_python_probe(
                     f"import json\ndef read({prefix}n: int = json.loads('null')) -> int: return n + 1\n")
                 self.assertNotEqual(result.returncode, 0)
-                self.assertIn("Probe.py", result.stderr + result.stdout)
+                self.assertIn("Tests/SwiftPolicy/check.py:2: validate dynamic data as object before narrowing", result.stderr)
 
     def test_checked_default(self) -> None:
         result = self.run_python_probe("import json\ndef read(n: object = json.loads('1')) -> int:\n"
                                        "    if not isinstance(n, int): raise ValueError('bad input')\n    return n + 1\n")
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertIn("Success: no issues found", result.stderr)
 
     def test_checked_object_boundary(self) -> None:
         result = self.run_python_probe("import json\nvalue: object = json.loads('1')\n"
                                        "if not isinstance(value, int): raise ValueError('bad input')\n"
                                        "checked: int = value\n")
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertIn("Success: no issues found", result.stderr)
 
         self.assertEqual(result.stdout, "", "Checks must leave stdout available for build paths")
 
@@ -381,19 +406,22 @@ class SwiftPolicyTests(unittest.TestCase):
             self.assertIn(f"[{code}]", result.stderr)
 
     def run_tool_probe(self, source: str) -> subprocess.CompletedProcess[str]:
-        (self.root / "Scripts/Probe.py").write_text(source)
+        (self.root / "Tests/SwiftPolicy/check.py").write_text(source)
         with tempfile.TemporaryDirectory() as scratch:
             return subprocess.run(["bash", self.root / "Scripts/check-tools.sh", scratch], capture_output=True, text=True)
 
     def test_direct_script_bypasses(self) -> None:
-        for source in ('#' + ' mypy: ignore-errors\nvalue: int = "wrong"\n',
+        cases = ('#' + ' mypy: ignore-errors\nvalue: int = "wrong"\n',
                        'value: int = "wrong"  #' + ' type: ignore[assignment]\n',
                        'import warnings as w\nw.simplefilter("ignore")\n',
-                       'import typing\nmodule = typing\nvalue = module.cast(int, "wrong")\n'):
+                       'import typing\nmodule = typing\nvalue = module.cast(int, "wrong")\n')
+        reasons = ("1: inline type-checking override", "1: inline type-checking override",
+                   "2: unchecked typing directive", "2: rebinding a check module")
+        for source, reason in zip(cases, reasons, strict=True):
             with self.subTest(source=source):
                 result = self.run_tool_probe(source)
                 self.assertNotEqual(result.returncode, 0)
-                self.assertIn("Probe.py", result.stderr)
+                self.assertIn(f"Tests/SwiftPolicy/check.py:{reason}", result.stderr)
 
     def test_weakened_tools(self) -> None:
         path = "Scripts/check-tools.sh"
@@ -725,6 +753,168 @@ class SwiftPolicyTests(unittest.TestCase):
     def test_unreadable_source_tree_is_an_error(self) -> None:
         (self.root / "Tests").rename(self.root / "MissingTests")
         self.verify("Tests")
+
+
+class MembershipTests(PolicyFixture):
+    def membership(self, *args: str, reject: str = "") -> None:
+        program = self.root / "Scripts/check_membership.py"
+        run = subprocess.run([sys.executable, "-Werror", "-I", program, *args], capture_output=True, text=True)
+        if reject:
+            self.assertNotEqual(run.returncode, 0)
+            self.assertIn(reject, run.stderr)
+        else:
+            self.assertEqual(run.returncode, 0, run.stderr)
+
+    def test_synchronized_groups(self) -> None:
+        group = "000000000000000000000001"
+        for before, after in (
+            (f"fileSystemSynchronizedGroups = ({group},);", "fileSystemSynchronizedGroups = ();"),
+            (f"fileSystemSynchronizedGroups = ({group},);", f"fileSystemSynchronizedGroups = ({group},{group},);"),
+            (f"children = ({group},", "children = ("),
+            ('"$(SRCROOT)/muzika",', ""),
+            ("path = muzika;", "path = elsewhere;"),
+            ("path = muzika;", "path = muzika; exceptions = (000000000000000000000003,);"),
+            ("PBXSourcesBuildPhase; buildActionMask = 2147483647; files = ();",
+             f"PBXSourcesBuildPhase; buildActionMask = 2147483647; files = ({group},);"),
+            ("PRODUCT_NAME =", "EXCLUDED_SOURCE_FILE_NAMES = ButtonPointer.swift; PRODUCT_NAME ="),
+        ):
+            with self.subTest(after=after):
+                self.replace(PROJECT, before, after)
+                self.verify(PROJECT)
+        shutil.copy(ROOT / PROJECT, self.root / PROJECT)
+        self.verify("EXCLUDED_SOURCE_FILE_NAMES", EXCLUDED_SOURCE_FILE_NAMES="ButtonPointer.swift")
+        self.verify("INCLUDED_SOURCE_FILE_NAMES", INCLUDED_SOURCE_FILE_NAMES="MuzikaApp.swift")
+
+    def test_membership_gate(self) -> None:
+        for path in ("Scripts/check-swift.sh", "Scripts/package.sh"):
+            self.replace(path, "Scripts/check_membership.py", "Scripts/other.py")
+            self.verify(path)
+            shutil.copy(ROOT / path, self.root / path)
+
+    def test_source_inventory(self) -> None:
+        self.membership("--inventory")
+        for extra in ("Scripts/Probe.py", "Scripts/Leak.m", "muzika/Resources/Leak.swift", "muzika/Library/.Hidden.swift",
+                      "muzika/Library/Nested/Leak.swift", "muzika/Library/Leak.m"):
+            with self.subTest(extra=extra):
+                path = self.root / extra
+                path.parent.mkdir(exist_ok=True)
+                path.touch()
+                self.membership("--inventory", reject=path.name)
+                path.unlink()
+                if path.parent.name == "Nested":
+                    path.parent.rmdir()
+        source = self.root / "muzika/App/ButtonPointer.swift"
+        link = source.with_name("Link.swift")
+        link.symlink_to(source)
+        self.membership("--inventory", reject="Link.swift")
+        link.unlink()
+        source.rename(self.root / source.name)
+        self.membership("--inventory", reject=source.name)
+        self.verify(source.name)
+
+    def test_typed_files(self) -> None:
+        path = "App.swift"
+        source = f'(source_file "{path}"\n  (pattern_named type="Bool" "active")\n'
+        for inputs, dump, expected in (([path], source, 0), ([path, path], source, 1),
+                                       ([path], source + source, 1), ([path], source + '(source_file "Other.swift"\n', 1)):
+            with self.subTest(inputs=inputs, dump=dump):
+                result = subprocess.run([CHECK, "--types", *inputs], input=dump, text=True, capture_output=True)
+                self.assertEqual(result.returncode, expected, result.stderr)
+
+    def test_application_graph(self) -> None:
+        paths = sorted((self.root / "muzika").rglob("*.swift"), key=os.fsencode)
+        main = self.root / "muzika/App/MuzikaApp.swift"
+        paths.remove(main)
+        paths.append(main)
+        dump = self.root / "application.ast"
+        sources = [str(p) for p in paths]
+        app = self.root / "muzika"
+        origin = app / "Library/LibraryArtworkCache.swift"
+
+        def probe(destination: str, binding: bool = True, reject: str = "") -> None:
+            prefix = f'bind="Muzika.(file).Probe@{app}/{destination}:1:1"' if binding else ""
+            with dump.open("w") as stream:
+                for path in paths:
+                    print(f'(source_file "{path}"', file=stream)
+                    if path == origin:
+                        print(f'  (type_unqualified_ident id="Probe" {prefix} decl_context=0x0)', file=stream)
+                    if path.name == "LibraryStore.swift":
+                        print(f'  (original_init=declref_expr decl="Muzika.(file).load@{app}/Lyrics/LyricsLoader.swift:1:1")', file=stream)
+            self.membership("App", str(dump), *sources, reject=reject)
+
+        probe("Library/AudioTrack.swift")
+        valid = dump.read_text()
+        reference = f'decl="Muzika.(file).load@{app}/Lyrics/LyricsLoader.swift:1:1"'
+        identifier = f'bind="Muzika.(file).Probe@{app}/Library/AudioTrack.swift:1:1"'
+        for old, new, detail in (
+            (identifier, 'bind=""', "missing bind"),
+            (identifier + " decl_context=0x0", "", "missing bind"),
+            (identifier, identifier.replace(":1:1", ""), "unresolved project reference"),
+            (reference, 'decl=""', "missing decl"),
+            (reference, "", "missing decl"),
+            (reference, reference.replace(":1:1", ""), "unresolved project reference"),
+        ):
+            with self.subTest(new=new):
+                self.assertIn(old, valid)
+                dump.write_text(valid.replace(old, new))
+                self.membership("App", str(dump), *sources, reject=detail)
+        probe("Library/AudioTrack.swift", binding=False, reject="missing bind")
+        probe("Playback/PlaybackOccurrence.swift", reject="unexpected dependency")
+        probe("Lyrics/LyricsDocument.swift", reject="unexpected dependency")
+        self.membership("App", str(dump), *sources, sources[-1].upper(), reject="duplicate input")
+        self.membership("App", str(dump), *reversed(sources), reject="expected")
+
+    def test_package_membership(self) -> None:
+        target = self.root / "Derived Data"
+        generated = target / "DerivedSources/GeneratedAssetSymbols.swift"
+        generated.parent.mkdir(parents=True)
+        generated.write_text("import Foundation\n")
+        listing = target / "Objects-normal/arm64/MUZIKA?.SwiftFileList"
+        listing.parent.mkdir(parents=True)
+        app = self.root / "muzika"
+
+        def project_order(path: Path) -> tuple[str, int, str]:
+            return path.relative_to(app).parts[0].casefold(), -len(path.parts), path.name.casefold()
+
+        paths = sorted(app.rglob("*.swift"), key=project_order)
+        files = [str(p) for p in paths + [generated]]
+        resources = self.root / "bundle"
+        shutil.copytree(app / "Resources/Localizations", resources)
+        shutil.copy(app / "Resources/Branding/OkayegTitle.webp", resources)
+        archive = resources / "Assets.car"
+        archive.write_bytes(b"BOMStore")
+        icon = resources / "AppIcon.icns"
+        icon.write_bytes(b"icns")
+
+        def reject(entries: list[str], reason: str) -> None:
+            listing.write_text("\n".join(entries) + "\n")
+            self.membership("--package", str(target), str(resources), reject=reason)
+
+        reject(files[1:], "missing")
+        reject(files + [files[0]], "duplicate input")
+        other = generated.with_name("Other.swift")
+        other.write_text("import Foundation\n")
+        for form in ("plain", "escaped", "quoted"):
+            def encode(value: Path, syntax: str = form) -> str:
+                if syntax == "quoted":
+                    return f'"{value}"'
+                return str(value).replace(" ", "\\ ") if syntax == "escaped" else str(value)
+
+            with self.subTest(form=form):
+                reject(files[:-1] + [encode(other)], "unexpected [")
+                generated.unlink()
+                reject(files[:-1] + [encode(generated)], "missing Xcode source")
+                generated.write_text("import Foundation\n")
+        reject(files, "AppIcon.icns")
+        icon.write_bytes(b"icns" + (16).to_bytes(4) + bytes(8))
+        reject(files, "Assets.car")
+        loc = resources / "ru.lproj/Localizable.strings"
+        loc.write_text('"changed" = "value";\n')
+        reject(files, "changed localization")
+        loc.unlink()
+        reject(files, "ru.lproj")
+        (app / "Resources/Localizations/ru.lproj/Localizable.strings").unlink()
+        self.membership("--inventory", reject="ru.lproj")
 
 
 if __name__ == "__main__":
