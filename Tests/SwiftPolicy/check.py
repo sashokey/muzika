@@ -14,7 +14,8 @@ import warnings
 ROOT = Path(__file__).resolve().parents[2]
 CHECK = Path(sys.argv.pop(1)).resolve()
 PROJECT = "muzika.xcodeproj/project.pbxproj"
-SPECTRUM = "muzika/Playback/FrequencySpectrum.swift"
+SPECTRUM = "Modules/Playback/FrequencySpectrum.swift"
+SOURCE_ROOTS = ("App", "UI", "Modules")
 RUNNERS = ("Architecture", "Lyrics", "Performance", "Playback")
 
 
@@ -24,9 +25,12 @@ class PolicyFixture(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name).resolve()
-        for directory in ("Tests", "Scripts", "muzika", "muzika.xcodeproj"):
+        for directory in ("Tests", "Scripts", *SOURCE_ROOTS, "Resources", "muzika.xcodeproj"):
             shutil.copytree(ROOT / directory, self.root / directory)
         shutil.copy(ROOT / "Version.xcconfig", self.root)
+
+    def sources(self) -> list[Path]:
+        return [p for name in SOURCE_ROOTS for p in (self.root / name).rglob("*.swift")]
 
     def verify(self, rejected: str | None = None, **settings: str) -> None:
         result = subprocess.run([CHECK, self.root], capture_output=True, text=True,
@@ -83,8 +87,8 @@ class SwiftPolicyTests(PolicyFixture):
                   "-require-explicit-sendable -warn-implicit-overrides -enforce-exclusivity=checked "
                   "-enable-upcoming-feature ExistentialAny").split()
         policy = [self.root / "Scripts/SwiftPolicy.swift", self.root / "Tests/Performance/PerformanceScenario.swift"]
-        main = self.root / "muzika/App/MuzikaApp.swift"
-        app = sorted((p for p in (self.root / "muzika").rglob("*.swift") if p != main), key=os.fsencode)
+        main = self.root / "App/MuzikaApp.swift"
+        app = sorted((p for p in self.sources() if p != main), key=os.fsencode)
         suites = {name: sorted((self.root / "Tests" / name).glob("*.swift")) + app for name in RUNNERS}
         lyrics = sorted((self.root / "Tests/Lyrics").glob("*.swift"))
         for folder, files in (
@@ -93,7 +97,7 @@ class SwiftPolicyTests(PolicyFixture):
             ("Lyrics", "LyricsDocument LyricsGeometry LyricsCountdownLayer LyricsRendering TimedLyricsScrollView "
                        "LyricsPanel UntimedLyricsScrollDriver"),
         ):
-            lyrics.extend(self.root / "muzika" / folder / f"{stem}.swift" for stem in files.split())
+            lyrics.extend(self.root / "Modules" / folder / f"{stem}.swift" for stem in files.split())
 
         host = "/tools/bin/../lib/swift/host"
         outputs = {"Architecture": "ArchitectureCheck", "Lyrics": "InstrumentalTransitionCheck",
@@ -526,7 +530,7 @@ class SwiftPolicyTests(PolicyFixture):
 
     def test_reviewed_storage_cannot_expand(self) -> None:
         for path, name in ((SPECTRUM, "SpectrumFFT"),
-                           ("muzika/Library/LibrarySourceWatcher.swift", "LibrarySourceWatcher")):
+                           ("Modules/Library/LibrarySourceWatcher.swift", "LibrarySourceWatcher")):
             declaration = f"@safe final class {name} {{"
             for member in ("var extra: UnsafeRawPointer?",
                            "func read(_ p: UnsafePointer<Int>) -> Int { unsafe p.pointee }"):
@@ -545,7 +549,7 @@ class SwiftPolicyTests(PolicyFixture):
         self.verify(path)
 
     def test_application_and_test_exceptions(self) -> None:
-        for directory in ("muzika", "Tests/Architecture"):
+        for directory in ("App", "Tests/Architecture"):
             path = directory + "/Extra.swift"
             for source in ("@unsafe func bypass() {}", "class C { unowned(unsafe) var object: C? }",
                            "let erased = unsafe unsafeBitCast(1, to: Double.self)", "let x = item.unsafelyUnwrapped",
@@ -590,7 +594,7 @@ class SwiftPolicyTests(PolicyFixture):
         for path, target in (("Scripts/check-tools.sh", '"${scripts[@]}"'),
                              ("Scripts/check-tools.sh", 'Scripts/check_types.py "$1/report" "${modules[@]}"'),
                              ("Scripts/check-swift.sh", '"${scratch}/SwiftPolicy" "${root}"'),
-                             ("Scripts/check-swift.sh", '"${scratch}/SwiftPolicy" --types "${sources[@]}" < "${scratch}/bindings"')):
+                             ("Scripts/check-swift.sh", '"${scratch}/SwiftPolicy" --types "${root}" "${sources[@]}" < "${scratch}/bindings"')):
             with self.subTest(target=target):
                 self.replace(path, target, target + " || true")
                 self.verify(path)
@@ -654,7 +658,7 @@ class SwiftPolicyTests(PolicyFixture):
     def test_inferred_closure_parameter(self) -> None:
         source = ("import Foundation\nfunc probe() {\n"
                   "    UserDefaults.standard.dictionaryRepresentation().values.forEach { item in print(item) }\n}\n")
-        (self.root / "muzika/Probe.swift").write_text(source)
+        (self.root / "App/Probe.swift").write_text(source)
         result = subprocess.run(["bash", self.root / "Scripts/check-swift.sh"], capture_output=True, text=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Any", result.stderr)
@@ -662,7 +666,7 @@ class SwiftPolicyTests(PolicyFixture):
 
     def test_inferred_type_erasure(self) -> None:
         source = "import Foundation\nfunc probe() { let item = UserDefaults.standard.object(forKey: \"value\"); print(item as? Int ?? 0) }"
-        (self.root / "muzika/Probe.swift").write_text(source)
+        (self.root / "App/Probe.swift").write_text(source)
         result = subprocess.run(["bash", self.root / "Scripts/check-swift.sh"], capture_output=True, text=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Any", result.stderr)
@@ -766,14 +770,20 @@ class MembershipTests(PolicyFixture):
             self.assertEqual(run.returncode, 0, run.stderr)
 
     def test_synchronized_groups(self) -> None:
-        group = "000000000000000000000001"
+        ids = [f"{i:024X}" for i in (1, 22, 23, 24)]
+        group = ids[0]
+        members = "fileSystemSynchronizedGroups = (" + ",".join(ids) + ",);"
+        for name, identifier in zip((*SOURCE_ROOTS, "Resources"), ids, strict=True):
+            for source, replacement in ((members, members.replace(identifier + ",", "")),
+                                        (f'"$(SRCROOT)/{name}",', ""), (f"path = {name};", "path = elsewhere;")):
+                with self.subTest(root=name, source=source):
+                    self.replace(PROJECT, source, replacement)
+                    self.verify(PROJECT)
         for before, after in (
-            (f"fileSystemSynchronizedGroups = ({group},);", "fileSystemSynchronizedGroups = ();"),
-            (f"fileSystemSynchronizedGroups = ({group},);", f"fileSystemSynchronizedGroups = ({group},{group},);"),
+            (members, "fileSystemSynchronizedGroups = ();"),
+            (members, f"fileSystemSynchronizedGroups = ({group},{group},);"),
             (f"children = ({group},", "children = ("),
-            ('"$(SRCROOT)/muzika",', ""),
-            ("path = muzika;", "path = elsewhere;"),
-            ("path = muzika;", "path = muzika; exceptions = (000000000000000000000003,);"),
+            ("path = UI;", "path = UI; exceptions = (000000000000000000000003,);"),
             ("PBXSourcesBuildPhase; buildActionMask = 2147483647; files = ();",
              f"PBXSourcesBuildPhase; buildActionMask = 2147483647; files = ({group},);"),
             ("PRODUCT_NAME =", "EXCLUDED_SOURCE_FILE_NAMES = ButtonPointer.swift; PRODUCT_NAME ="),
@@ -791,10 +801,47 @@ class MembershipTests(PolicyFixture):
             self.verify(path)
             shutil.copy(ROOT / path, self.root / path)
 
+    def test_former_source_paths(self) -> None:
+        for path in (SPECTRUM, "Modules/Library/LibrarySourceWatcher.swift", "Modules/Lyrics/TimedLyricsScrollView.swift",
+                     "Modules/NowPlaying/SmoothSeekSlider.swift", "Modules/NowPlaying/PlayerControls.swift",
+                     "App/Window/MainWindow.swift"):
+            former = "muzika/" + path.removeprefix("Modules/")
+            destination = self.root / former
+            destination.parent.mkdir(exist_ok=True, parents=True)
+            shutil.copy(self.root / path, destination)
+            with self.subTest(former=former):
+                self.verify(former + ": error: Swift source is outside the checked modules")
+            destination.unlink()
+
+    def test_framework_parameter_paths(self) -> None:
+        for path, fragment, parameter in (
+            ("App/Window/MainWindow.swift", "}.map { token", "token"),
+            ("Modules/NowPlaying/PlayerControls.swift", "}.map { token", "token"),
+            ("Modules/NowPlaying/SmoothSeekSlider.swift", "override func setAccessibilityValue", "accessibilityValue"),
+        ):
+            source = self.root / path
+            line = next(i for i, text in enumerate(source.read_text().splitlines(), 1) if fragment in text)
+            for relative in (path, "muzika/" + path.removeprefix("Modules/"), "Other/" + path):
+                with self.subTest(path=relative):
+                    file = self.root / relative
+                    if source != file:
+                        file.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy(source, file)
+                    dump = (f'(source_file "{file}"\n  (pattern_named type="Bool" "ready")\n'
+                            f'  (parameter_list range=[{file}:{line}:1 - line:{line}:2]\n'
+                            f'    (parameter "{parameter}" interface_type="Any")\n')
+                    result = subprocess.run([CHECK, "--types", self.root, file], input=dump, text=True, capture_output=True)
+                    if source == file:
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                    else:
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertIn("Narrow closure parameter of type Any", result.stderr)
+                        file.unlink()
+
     def test_source_inventory(self) -> None:
         self.membership("--inventory")
-        for extra in ("Scripts/Probe.py", "Scripts/Leak.m", "muzika/Resources/Leak.swift", "muzika/Library/.Hidden.swift",
-                      "muzika/Library/Nested/Leak.swift", "muzika/Library/Leak.m"):
+        for extra in ("Scripts/Probe.py", "Scripts/Leak.m", "Resources/Leak.swift", "Modules/Library/.Hidden.swift",
+                      "Modules/Library/Nested/Leak.swift", "Modules/Library/Leak.m"):
             with self.subTest(extra=extra):
                 path = self.root / extra
                 path.parent.mkdir(exist_ok=True)
@@ -803,7 +850,7 @@ class MembershipTests(PolicyFixture):
                 path.unlink()
                 if path.parent.name == "Nested":
                     path.parent.rmdir()
-        source = self.root / "muzika/App/ButtonPointer.swift"
+        source = self.root / "UI/ButtonPointer.swift"
         link = source.with_name("Link.swift")
         link.symlink_to(source)
         self.membership("--inventory", reject="Link.swift")
@@ -818,17 +865,17 @@ class MembershipTests(PolicyFixture):
         for inputs, dump, expected in (([path], source, 0), ([path, path], source, 1),
                                        ([path], source + source, 1), ([path], source + '(source_file "Other.swift"\n', 1)):
             with self.subTest(inputs=inputs, dump=dump):
-                result = subprocess.run([CHECK, "--types", *inputs], input=dump, text=True, capture_output=True)
+                result = subprocess.run([CHECK, "--types", self.root, *inputs], input=dump, text=True, capture_output=True)
                 self.assertEqual(result.returncode, expected, result.stderr)
 
     def test_application_graph(self) -> None:
-        paths = sorted((self.root / "muzika").rglob("*.swift"), key=os.fsencode)
-        main = self.root / "muzika/App/MuzikaApp.swift"
+        paths = sorted(self.sources(), key=os.fsencode)
+        main = self.root / "App/MuzikaApp.swift"
         paths.remove(main)
         paths.append(main)
         dump = self.root / "application.ast"
         sources = [str(p) for p in paths]
-        app = self.root / "muzika"
+        app = self.root / "Modules"
         origin = app / "Library/LibraryArtworkCache.swift"
 
         def probe(destination: str, binding: bool = True, reject: str = "") -> None:
@@ -871,12 +918,14 @@ class MembershipTests(PolicyFixture):
         generated.write_text("import Foundation\n")
         listing = target / "Objects-normal/arm64/MUZIKA?.SwiftFileList"
         listing.parent.mkdir(parents=True)
-        app = self.root / "muzika"
+        app = self.root
 
-        def project_order(path: Path) -> tuple[str, int, str]:
-            return path.relative_to(app).parts[0].casefold(), -len(path.parts), path.name.casefold()
+        def project_order(path: Path) -> tuple[int, int, str]:
+            relative = path.relative_to(app)
+            return SOURCE_ROOTS.index(relative.parts[0]), -len(relative.parts), relative.as_posix().casefold()
 
-        paths = sorted(app.rglob("*.swift"), key=project_order)
+        tail = [app / "UI/LiquidGlassHover.swift", app / "App/MuzikaApp.swift", app / "App/SystemPlayback.swift"]
+        paths = sorted((p for p in self.sources() if p not in tail), key=project_order) + tail
         files = [str(p) for p in paths + [generated]]
         resources = self.root / "bundle"
         shutil.copytree(app / "Resources/Localizations", resources)
@@ -890,6 +939,11 @@ class MembershipTests(PolicyFixture):
             listing.write_text("\n".join(entries) + "\n")
             self.membership("--package", str(target), str(resources), reject=reason)
 
+        reordered = files.copy()
+        first = files.index(str(app / "UI/LiquidGlassHover.swift"))
+        second = files.index(str(app / "App/MuzikaApp.swift"))
+        reordered[first], reordered[second] = reordered[second], reordered[first]
+        reject(reordered, "Xcode SwiftFileList: expected")
         reject(files[1:], "missing")
         reject(files + [files[0]], "duplicate input")
         other = generated.with_name("Other.swift")

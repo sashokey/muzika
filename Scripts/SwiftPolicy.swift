@@ -17,8 +17,8 @@ final class SourcePolicy: SyntaxVisitor {
     private var reviewedStorage = false
 
     private static let storageDigests = [
-        "muzika/Playback/FrequencySpectrum.swift": "3c806c8d72777de702e741e49d7df671fa2aa5c0886d217abaa9f7cfb0ebb24b",
-        "muzika/Library/LibrarySourceWatcher.swift": "ce6a9c00b419a2a9a75328e9d68a53c364bddd5f1ff7eb7c7785a4675d2f127b"
+        "Modules/Playback/FrequencySpectrum.swift": "3c806c8d72777de702e741e49d7df671fa2aa5c0886d217abaa9f7cfb0ebb24b",
+        "Modules/Library/LibrarySourceWatcher.swift": "ce6a9c00b419a2a9a75328e9d68a53c364bddd5f1ff7eb7c7785a4675d2f127b"
     ]
 
     init(path: String) {
@@ -53,10 +53,10 @@ final class SourcePolicy: SyntaxVisitor {
                let type = method.parent?.parent?.parent?.parent?.as(ClassDeclSyntax.self) {
                 let declaration = method.name.text + signature.trimmedDescription
                 switch (path, type.name.text, declaration) {
-                case ("muzika/Lyrics/TimedLyricsScrollView.swift", "LyricsCanvas", "accessibilityChildren() -> [Any]?"),
-                     ("muzika/Lyrics/TimedLyricsScrollView.swift", "LyricsAccessibilityRow", "accessibilityValue() -> Any?"),
-                     ("muzika/NowPlaying/SmoothSeekSlider.swift", "NativeSeekSlider", "accessibilityValue() -> Any?"),
-                     ("muzika/NowPlaying/SmoothSeekSlider.swift", "NativeSeekSlider", "setAccessibilityValue(_ accessibilityValue: Any?)"):
+                case ("Modules/Lyrics/TimedLyricsScrollView.swift", "LyricsCanvas", "accessibilityChildren() -> [Any]?"),
+                     ("Modules/Lyrics/TimedLyricsScrollView.swift", "LyricsAccessibilityRow", "accessibilityValue() -> Any?"),
+                     ("Modules/NowPlaying/SmoothSeekSlider.swift", "NativeSeekSlider", "accessibilityValue() -> Any?"),
+                     ("Modules/NowPlaying/SmoothSeekSlider.swift", "NativeSeekSlider", "setAccessibilityValue(_ accessibilityValue: Any?)"):
                     return true
                 case ("Tests/Architecture/ArchitectureCheck.swift", "MemoryDefaults", _),
                      ("Tests/Performance/PerformanceProbe.swift", "BenchmarkDefaults", _):
@@ -153,6 +153,8 @@ final class SourcePolicy: SyntaxVisitor {
 }
 
 enum BuildPolicy {
+    static let sources = ["App", "UI", "Modules"]
+    static let roots = sources + ["Resources"]
     static let suites = ["Architecture", "Lyrics", "Performance", "Playback"]
     static let required = ["SWIFT_VERSION": "6.0", "SWIFT_TREAT_WARNINGS_AS_ERRORS": "YES",
                            "SWIFT_STRICT_MEMORY_SAFETY": "YES", "SWIFT_STRICT_CONCURRENCY": "complete",
@@ -201,7 +203,6 @@ enum BuildPolicy {
               let configs = objects[list]?["buildConfigurations"] as? [String], !configs.isEmpty else {
             throw Violation(path, "Cannot read project configurations")
         }
-        let roots = ["muzika"]
         let inputs = (["Scripts", "Tests"] + roots + [path, "Version.xcconfig"]).map { "$(SRCROOT)/" + $0 }
         let groups = objects.filter { $0.value["isa"] as? String == "PBXFileSystemSynchronizedRootGroup" }
         guard let targets = objects[rootID]?["targets"] as? [String], targets.count == 1,
@@ -312,7 +313,7 @@ enum BuildPolicy {
             let all = suites.joined(separator: " ")
             guard executable.contains(#""${scratch}/SwiftPolicy" "${root}""#),
                   executable.contains(#"bash "${root}/Scripts/check-tools.sh" "${scratch}""#),
-                  executable.contains(#""${scratch}/SwiftPolicy" --types "${sources[@]}" < "${scratch}/bindings""#),
+                  executable.contains(#""${scratch}/SwiftPolicy" --types "${root}" "${sources[@]}" < "${scratch}/bindings""#),
                   executable.contains(#"local tests=("${root}/Tests/${suite}/"*.swift)"#),
                   executable.contains(#"verified="$(python3.15 -Werror -I "${root}/Scripts/check_membership.py" "${role}" "${log}" "${sources[@]}")""#),
                   executable.contains(#"if [[ "${verified}" != "${role}" ]]; then"#),
@@ -358,7 +359,8 @@ func checkFiles(in directory: URL, root: URL) throws {
         case "swift":
             let parent = String(path.dropLast(file.lastPathComponent.count + 1))
             let suite = BuildPolicy.suites.contains { parent == "Tests/\($0)" }
-            guard path.hasPrefix("muzika/") || ((parent == "Scripts" || suite) && !file.lastPathComponent.hasPrefix(".")) else {
+            guard BuildPolicy.sources.contains(where: { path.hasPrefix($0 + "/") }) ||
+                ((parent == "Scripts" || suite) && !file.lastPathComponent.hasPrefix(".")) else {
                 throw Violation(path, "Swift source is outside the checked modules")
             }
             try SourcePolicy(path: path).check(String(contentsOf: file, encoding: .utf8))
@@ -385,7 +387,7 @@ func check(_ root: URL) throws {
     try BuildPolicy.checkProject(root)
     let settings = ProcessInfo.processInfo.environment
     try BuildPolicy.checkSettings(settings, path: "Xcode", requireAll: settings["TARGET_NAME"] != nil)
-    for folder in ["muzika", "Tests", "Scripts"] {
+    for folder in BuildPolicy.roots + ["Tests", "Scripts"] {
         guard FileManager.default.fileExists(atPath: root.appending(path: folder).path) else {
             throw Violation(folder, "Missing source directory")
         }
@@ -399,25 +401,29 @@ func check(_ root: URL) throws {
     try checkFiles(in: root, root: root)
 }
 
-private func frameworkParameter(file: String, location: String, parameter: String) throws -> Bool {
+private func frameworkParameter(root: URL, file: String, location: String, parameter: String) throws -> Bool {
+    func matches(_ relativePath: String) -> Bool {
+        file == root.appending(path: relativePath).path
+    }
+
     guard let match = location.firstMatch(of: /\.swift:(\d+):\d+\s-/),
           let line = Int(match.1), line > 0 else { return false }
     let source = try String(contentsOfFile: file, encoding: .utf8).components(separatedBy: "\n")
     guard source.indices.contains(line - 1) else { return false }
     let declaration = source[line - 1].trimmingCharacters(in: .whitespaces)
-    if file.hasSuffix("/muzika/App/Window/MainWindow.swift") || file.hasSuffix("/muzika/NowPlaying/PlayerControls.swift") {
+    if matches("App/Window/MainWindow.swift") || matches("Modules/NowPlaying/PlayerControls.swift") {
         return parameter.contains(#"(parameter "token""#) && declaration == "}.map { token -> @MainActor () -> Void in"
             && source.indices.contains(line) && source[line].trimmingCharacters(in: .whitespaces) == "{ NSEvent.removeMonitor(token) }"
     }
-    if file.hasSuffix("/muzika/NowPlaying/SmoothSeekSlider.swift") {
+    if matches("Modules/NowPlaying/SmoothSeekSlider.swift") {
         return declaration.hasPrefix("override func setAccessibilityValue(_ accessibilityValue: Any?)")
     }
-    let defaults = ["/Tests/Architecture/ArchitectureCheck.swift", "/Tests/Performance/PerformanceProbe.swift",
-                    "/Tests/Playback/ConfirmedPlaybackCheck.swift"]
-    return defaults.contains(where: file.hasSuffix) && declaration.hasPrefix("override func set(_ value: Any?, forKey ")
+    let defaults = ["Tests/Architecture/ArchitectureCheck.swift", "Tests/Performance/PerformanceProbe.swift",
+                    "Tests/Playback/ConfirmedPlaybackCheck.swift"]
+    return defaults.contains(where: matches) && declaration.hasPrefix("override func set(_ value: Any?, forKey ")
 }
 
-func checkTypes(_ files: [String]) throws {
+func checkTypes(_ files: [String], root: URL) throws {
     var pending = Set(files)
     guard pending.count == files.count else { throw Violation("SwiftPolicy", "Duplicate Swift input") }
     var current = ""
@@ -431,7 +437,7 @@ func checkTypes(_ files: [String]) throws {
         } else if line.contains("(parameter_list ") {
             parameterList = line
         } else if line.contains("(parameter "), line.contains(/interface_type="[^"]*\bAny\b/),
-                  try !frameworkParameter(file: current, location: parameterList, parameter: line) {
+                  try !frameworkParameter(root: root, file: current, location: parameterList, parameter: line) {
             throw Violation(current, "Narrow closure parameter of type Any")
         } else if line.contains("(pattern_named ") {
             observedBindings = true
@@ -458,8 +464,9 @@ enum SwiftPolicy {
                 } catch {
                     throw Violation("Tests", "Invalid completion evidence: \(error)")
                 }
-            } else if arguments.count > 2, arguments[1] == "--types" {
-                try checkTypes(Array(arguments.dropFirst(2)))
+            } else if arguments.count > 3, arguments[1] == "--types" {
+                let root = URL(filePath: arguments[2], directoryHint: .isDirectory)
+                try checkTypes(Array(arguments.dropFirst(3)), root: root)
             } else if arguments.count == 2 {
                 try check(URL(filePath: arguments[1], directoryHint: .isDirectory))
             } else {

@@ -41,7 +41,7 @@ check_types() {
     shift
     compile_swift -dump-ast -j 4 -module-name "${module}" "$@"
     grep -aE '^\(source_file |^ +\((pattern_named|parameter|parameter_list) ' "${log}" > "${scratch}/bindings"
-    "${scratch}/SwiftPolicy" --types "${sources[@]}" < "${scratch}/bindings"
+    "${scratch}/SwiftPolicy" --types "${root}" "${sources[@]}" < "${scratch}/bindings"
     local verified
     verified="$(python3.15 -Werror -I "${root}/Scripts/check_membership.py" "${role}" "${log}" "${sources[@]}")"
     if [[ "${verified}" != "${role}" ]]; then
@@ -64,9 +64,9 @@ fi
 sources=("${root}"/Scripts/*.swift "${scenarios}")
 check_types SwiftPolicy -I "${host}"
 
-main="${root}/muzika/App/MuzikaApp.swift"
+main="${root}/App/MuzikaApp.swift"
 files=()
-find "${root}/muzika" -type f -name '*.swift' -print0 | sort -z > "${scratch}/inputs"
+find "${root}/App" "${root}/UI" "${root}/Modules" -type f -name '*.swift' -print0 | sort -z > "${scratch}/inputs"
 while IFS= read -r -d "" file; do
     if [[ "${file}" != "${main}" ]]; then files+=("${file}"); fi
 done < "${scratch}/inputs"
@@ -82,10 +82,10 @@ check_suite() {
             output=ArchitectureCheck ;;
         Lyrics)
             check_types LyricsWide "${options[@]}"
-            local lyrics="${root}/muzika/Lyrics"
+            local lyrics="${root}/Modules/Lyrics"
             sources=("${tests[@]}"
                 "${lyrics}"/{LyricsParser,LyricsTTMLParser,LyricsLoader}.swift
-                "${root}"/muzika/Library/{AudioTrack,AudioCodec,AudioFileMetadata,FLACMetadata,LibraryFileAccess,LibraryScanner,TrackIdentity}.swift
+                "${root}"/Modules/Library/{AudioTrack,AudioCodec,AudioFileMetadata,FLACMetadata,LibraryFileAccess,LibraryScanner,TrackIdentity}.swift
                 "${lyrics}"/{LyricsDocument,LyricsGeometry,LyricsCountdownLayer,LyricsRendering,TimedLyricsScrollView,LyricsPanel,UntimedLyricsScrollDriver}.swift)
             cache="${MUZIKA_LYRICS_MODULE_CACHE:-}"
             output=InstrumentalTransitionCheck ;;

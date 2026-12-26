@@ -4,10 +4,13 @@
   classes = {};
   objectVersion = 77;
   objects = {
-    000000000000000000000001 = {isa = PBXFileSystemSynchronizedRootGroup; path = muzika; sourceTree = "<group>"; };
+    000000000000000000000001 = {isa = PBXFileSystemSynchronizedRootGroup; path = App; sourceTree = "<group>"; };
+    000000000000000000000016 = {isa = PBXFileSystemSynchronizedRootGroup; path = UI; sourceTree = "<group>"; };
+    000000000000000000000017 = {isa = PBXFileSystemSynchronizedRootGroup; path = Modules; sourceTree = "<group>"; };
+    000000000000000000000018 = {isa = PBXFileSystemSynchronizedRootGroup; path = Resources; sourceTree = "<group>"; };
     000000000000000000000002 = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "MUZIKA?.app"; sourceTree = BUILT_PRODUCTS_DIR; };
     000000000000000000000003 = {isa = PBXGroup; children = (000000000000000000000002,); name = Products; sourceTree = "<group>"; };
-    000000000000000000000004 = {isa = PBXGroup; children = (000000000000000000000001,000000000000000000000003,000000000000000000000014,); sourceTree = "<group>"; };
+    000000000000000000000004 = {isa = PBXGroup; children = (000000000000000000000001,000000000000000000000016,000000000000000000000017,000000000000000000000018,000000000000000000000003,000000000000000000000014,); sourceTree = "<group>"; };
     000000000000000000000014 = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Version.xcconfig; sourceTree = "<group>"; };
     000000000000000000000015 = {
         isa = PBXShellScriptBuildPhase;
@@ -15,7 +18,7 @@
         alwaysOutOfDate = 1;
         buildActionMask = 2147483647;
         files = ();
-        inputPaths = ("$(SRCROOT)/Scripts", "$(SRCROOT)/Tests", "$(SRCROOT)/muzika", "$(SRCROOT)/muzika.xcodeproj/project.pbxproj", "$(SRCROOT)/Version.xcconfig",);
+        inputPaths = ("$(SRCROOT)/Scripts", "$(SRCROOT)/Tests", "$(SRCROOT)/App", "$(SRCROOT)/UI", "$(SRCROOT)/Modules", "$(SRCROOT)/Resources", "$(SRCROOT)/muzika.xcodeproj/project.pbxproj", "$(SRCROOT)/Version.xcconfig",);
         outputPaths = ();
         runOnlyForDeploymentPostprocessing = 0;
         shellPath = /bin/bash;
@@ -57,7 +60,7 @@ SWIFT_OPTIMIZATION_LEVEL = "-O"; SWIFT_COMPILATION_MODE = wholemodule; DEBUG_INF
     00000000000000000000000F = {isa = XCConfigurationList; buildConfigurations = (00000000000000000000000D,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
     000000000000000000000010 = {
     isa = PBXNativeTarget; buildConfigurationList = 00000000000000000000000F; buildPhases = (000000000000000000000015,000000000000000000000005,000000000000000000000006,000000000000000000000007,);
-    buildRules = (); dependencies = (); fileSystemSynchronizedGroups = (000000000000000000000001,);
+    buildRules = (); dependencies = (); fileSystemSynchronizedGroups = (000000000000000000000001,000000000000000000000016,000000000000000000000017,000000000000000000000018,);
     name = muzika; productName = "MUZIKA?"; productReference = 000000000000000000000002; productType = "com.apple.product-type.application";
 };
     000000000000000000000011 = {

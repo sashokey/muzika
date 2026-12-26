@@ -10,9 +10,9 @@ import xml.etree.ElementTree as ET
 
 
 ROOT = Path(__file__).resolve().parents[1]
-ROOTS = ("muzika",)
-RESOURCES = "muzika/Resources"
-MAIN = "muzika/App/MuzikaApp.swift"
+ROOTS = ("App", "UI", "Modules", "Resources")
+RESOURCES = "Resources"
+MAIN = "App/MuzikaApp.swift"
 LOCALES = "ar de en es fr hi id ja ko pt ru th tr vi zh-Hans zh-Hant".split()
 TESTS = {
     "Architecture": ("ArchitectureCheck AudioConcurrencyChecks CatalogChecks HistoryChecks "
@@ -25,45 +25,35 @@ LYRICS = ("LyricsParser LyricsTTMLParser LyricsLoader AudioTrack AudioCodec Audi
           "FLACMetadata LibraryFileAccess LibraryScanner TrackIdentity LyricsDocument LyricsGeometry "
           "LyricsCountdownLayer LyricsRendering TimedLyricsScrollView LyricsPanel UntimedLyricsScrollDriver").split()
 POLICY = ["Scripts/SwiftPolicy.swift", "Tests/Performance/PerformanceScenario.swift"]
-APP = {
-    "muzika/App/Window": (
-        "MainWindow PlayerWindowChrome WindowTitlebar"
-    ),
-    "muzika/App": (
-        "ApplicationMetadata AppShortcuts AppState ButtonPointer CenteredControlSymbol "
-        "HistoryJournal HistoryStore LibraryScanSchedule LibrarySearchField LiquidGlassHover "
-        "MuzikaApp SystemPlayback"
-    ),
-    "muzika/Browse": (
-        "ArtworkPlayback ArtworkSpectrumBadge BrowseGroupGrid BrowseHeaderMenus BrowseSearch "
-        "BrowseSupport BrowseTrackActions BrowseTrackCollections BrowseTrackTable "
-        "FolderBrowserPage GridCardPool GroupGridHover HomeShuffleButton LibraryBrowseSnapshot "
-        "LibrarySearchPage LibraryShell ListeningBrowser NativeGroupCard TrackBrowser "
-        "TrackTableScrollEdge"
-    ),
-    "muzika/Library": (
-        "AudioCodec AudioFileMetadata AudioTrack FLACMetadata LibraryArtworkCache "
-        "LibraryFileAccess LibraryIndexFile LibraryIndexWriter LibraryScanCoordinator "
-        "LibraryScanner LibrarySourceWatcher LibraryStore TrackIdentity"
-    ),
-    "muzika/Lyrics": (
-        "LyricsCountdownLayer LyricsDocument LyricsGeometry LyricsLoader LyricsPanel "
-        "LyricsParser LyricsRendering LyricsTTMLParser TimedLyricsScrollView "
-        "UntimedLyricsScrollDriver"
-    ),
-    "muzika/NowPlaying": (
-        "NowPlayingView PlayerControls PlayingTrackCredits QueuePanel SmoothSeekSlider "
-        "TrackInfoView WaveBackground WaveMapTextures WavePalette WaveScene"
-    ),
-    "muzika/Playback": (
-        "AudioInfoSpectrum FrequencySpectrum PCMPlayback PCMStream PlaybackController "
-        "PlaybackOccurrence PlaybackQueue PlaybackRouter PlaybackSessionStore PlaybackSettings "
-        "PlaybackTimeLabels PlaybackTransport QueuePlayback SpatialPCMOutput"
-    ),
-    "muzika/Preferences": (
-        "Preferences PreferencesView"
-    ),
-}
+XCODE_INPUTS = (
+    ("App/Window", "MainWindow PlayerWindowChrome WindowTitlebar"),
+    ("App",
+     "ApplicationMetadata AppShortcuts AppState HistoryJournal HistoryStore LibraryScanSchedule "
+     "LibrarySearchField"),
+    ("UI", "ButtonPointer CenteredControlSymbol"),
+    ("Modules/Browse",
+     "ArtworkPlayback ArtworkSpectrumBadge BrowseGroupGrid BrowseHeaderMenus BrowseSearch "
+     "BrowseSupport BrowseTrackActions BrowseTrackCollections BrowseTrackTable FolderBrowserPage "
+     "GridCardPool GroupGridHover HomeShuffleButton LibraryBrowseSnapshot LibrarySearchPage "
+     "LibraryShell ListeningBrowser NativeGroupCard TrackBrowser TrackTableScrollEdge"),
+    ("Modules/Library",
+     "AudioCodec AudioFileMetadata AudioTrack FLACMetadata LibraryArtworkCache LibraryFileAccess "
+     "LibraryIndexFile LibraryIndexWriter LibraryScanCoordinator LibraryScanner "
+     "LibrarySourceWatcher LibraryStore TrackIdentity"),
+    ("Modules/Lyrics",
+     "LyricsCountdownLayer LyricsDocument LyricsGeometry LyricsLoader LyricsPanel LyricsParser "
+     "LyricsRendering LyricsTTMLParser TimedLyricsScrollView UntimedLyricsScrollDriver"),
+    ("Modules/NowPlaying",
+     "NowPlayingView PlayerControls PlayingTrackCredits QueuePanel SmoothSeekSlider TrackInfoView "
+     "WaveBackground WaveMapTextures WavePalette WaveScene"),
+    ("Modules/Playback",
+     "AudioInfoSpectrum FrequencySpectrum PCMPlayback PCMStream PlaybackController "
+     "PlaybackOccurrence PlaybackQueue PlaybackRouter PlaybackSessionStore PlaybackSettings "
+     "PlaybackTimeLabels PlaybackTransport QueuePlayback SpatialPCMOutput"),
+    ("Modules/Preferences", "Preferences PreferencesView"),
+    ("UI", "LiquidGlassHover"),
+    ("App", "MuzikaApp SystemPlayback"),
+)
 
 DOWNSTREAM = {
     "App": "Library Playback UI",
@@ -99,9 +89,9 @@ CYCLE_LINKS = {
     "WindowTitlebar": "BrowseSupport",
 }
 
-SOURCES = {stem: f"{folder}/{stem}.swift" for folder, stems in APP.items() for stem in stems.split()}
-MODULES = {path: "UI" if stem in {"ButtonPointer", "CenteredControlSymbol", "LiquidGlassHover"}
-           else path.split("/")[1] for stem, path in SOURCES.items()}
+SOURCES = {stem: f"{folder}/{stem}.swift" for folder, stems in XCODE_INPUTS for stem in stems.split()}
+MODULES = {path: path.split("/")[1] if path.startswith("Modules/") else path.split("/")[0]
+           for path in SOURCES.values()}
 APP_INPUTS = sorted((p for p in MODULES if p != MAIN), key=os.fsencode)
 TEST_INPUTS = {role: [f"Tests/{role}/{stem}.swift" for stem in stems.split()] for role, stems in TESTS.items()}
 
