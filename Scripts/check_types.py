@@ -56,6 +56,9 @@ def main() -> None:
     for filename in sys.argv[2:]:
         path = Path(filename).relative_to(root)
         check_module(path, reports / f"{path}.xml")
+    if len(sys.argv) < 3:
+        raise ValueError("Missing Python inputs")
+    (reports.parent / "checked").touch(exist_ok=False)
 
 
 if __name__ == "__main__":

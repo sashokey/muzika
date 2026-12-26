@@ -2,6 +2,9 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
+if [[ "$#" -gt 1 && ( "$#" != 2 || "$1" != --test || -z "${MUZIKA_TEST_RUN:-}" || "$2" != "${MUZIKA_TEST_RUN}" ) ]]; then
+    exit 2
+fi
 scratch="$(mktemp -d "${TEMP_DIR:-${TMPDIR:-/tmp}}/muzika-swift.XXXXXXXX")"
 trap 'rm -rf "${scratch}"' EXIT
 export MUZIKA_WHEELS="${MUZIKA_WHEELS:-${root}/.build/checks}"
@@ -12,10 +15,15 @@ if [[ -n "${ADDITIONAL_SWIFT_DRIVER_FLAGS:-}" || "${OTHER_SWIFT_FLAGS:-}" == *@*
 fi
 swift="$(xcrun --find swift)"
 host="$(dirname "${swift}")/../lib/swift/host"
+scenarios="${root}/Tests/Performance/PerformanceScenario.swift"
 xcrun swiftc -swift-version 6 -warnings-as-errors -strict-concurrency=complete -strict-memory-safety -require-explicit-sendable -warn-implicit-overrides -enforce-exclusivity=checked -enable-upcoming-feature ExistentialAny -I "${host}" -L "${host}" -Xlinker -rpath -Xlinker "${host}" \
-    "${root}/Scripts/SwiftPolicy.swift" -o "${scratch}/SwiftPolicy"
+    -parse-as-library "${root}/Scripts/SwiftPolicy.swift" "${scenarios}" -o "${scratch}/SwiftPolicy"
 "${scratch}/SwiftPolicy" "${root}"
 bash "${root}/Scripts/check-tools.sh" "${scratch}"
+if [[ ! -f "${scratch}/report/checked" ]]; then
+    printf 'Incomplete tool checks\n' >&2
+    exit 1
+fi
 
 check_types() {
     local module=$1
@@ -35,7 +43,7 @@ check_types() {
     "${scratch}/SwiftPolicy" --types "${sources[@]}" < "${scratch}/bindings"
 }
 
-check_types SwiftPolicy -I "${host}" "${root}"/Scripts/*.swift
+check_types SwiftPolicy -parse-as-library -I "${host}" "${root}"/Scripts/*.swift "${scenarios}"
 files=()
 find "${root}/muzika" -type f -name '*.swift' ! -path "${root}/muzika/App/MuzikaApp.swift" -print0 > "${scratch}/inputs"
 while IFS= read -r -d "" file; do files+=("${file}"); done < "${scratch}/inputs"
@@ -55,4 +63,7 @@ case "${1:-}" in
 esac
 if [[ "${1:-}" == --test ]]; then
     python3.15 -Werror -I "${root}/Tests/SwiftPolicy/check.py" "${scratch}/SwiftPolicy"
+    if [[ "$#" == 2 ]]; then
+        ln "${scratch}/SwiftPolicy" "$2/RunValidator"
+    fi
 fi

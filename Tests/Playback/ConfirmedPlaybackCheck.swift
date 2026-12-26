@@ -133,6 +133,10 @@ private enum ConfirmedPlaybackCheck {
                 report: URL(filePath: args[3]), state: URL(filePath: args[4])
             )
             try require(PlaybackScenario.isComplete(completed.map(\.scenario)), "Incomplete playback run")
+            if let folder = ProcessInfo.processInfo.environment["MUZIKA_TEST_RUN"] {
+                let run = URL(filePath: folder, directoryHint: .isDirectory)
+                try Data(run.lastPathComponent.utf8).write(to: run.appending(path: "Playback"), options: .withoutOverwriting)
+            }
             print("Confirmed playback checks passed")
         } catch {
             FileHandle.standardError.write(Data("FAIL: \(error.localizedDescription)\n".utf8))

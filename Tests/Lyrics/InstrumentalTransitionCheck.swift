@@ -24,6 +24,10 @@ private struct InstrumentalTransitionCheck {
         _ = NSApplication.shared.setActivationPolicy(.prohibited)
         do {
             try await InstrumentalTransitionCheck().run()
+            if let folder = ProcessInfo.processInfo.environment["MUZIKA_TEST_RUN"] {
+                let run = URL(filePath: folder, directoryHint: .isDirectory)
+                try Data(run.lastPathComponent.utf8).write(to: run.appending(path: "Lyrics"), options: .withoutOverwriting)
+            }
         } catch {
             FileHandle.standardError.write(Data("\(error)\n".utf8))
             exit(1)

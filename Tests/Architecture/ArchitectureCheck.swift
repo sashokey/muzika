@@ -43,6 +43,10 @@ enum ArchitectureCheck {
             FileHandle.standardError.write(Data("Native actions: \(error)\n".utf8))
             exit(1)
         }
+        if let folder = ProcessInfo.processInfo.environment["MUZIKA_TEST_RUN"] {
+            let run = URL(filePath: folder, directoryHint: .isDirectory)
+            try Data(run.lastPathComponent.utf8).write(to: run.appending(path: "Architecture"), options: .withoutOverwriting)
+        }
         print("Architecture checks passed")
     }
 

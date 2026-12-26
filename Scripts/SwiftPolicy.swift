@@ -262,7 +262,7 @@ enum BuildPolicy {
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.hasPrefix("#") }
         let suite = suites.first { path == "Tests/\($0)/run.sh" }
-        if path.hasPrefix("Scripts/") || suite != nil {
+        if path.hasPrefix("Scripts/") || path == "Tests/run.sh" || suite != nil {
             guard executable.first == "set -euo pipefail" else { throw Violation(path, "Missing strict Bash options") }
         }
         if let suite {
@@ -355,7 +355,7 @@ func check(_ root: URL) throws {
         }
     }
     let runners = BuildPolicy.suites.map { "Tests/\($0)/run.sh" }
-    for path in runners + ["Scripts/check-swift.sh", "Scripts/check-tools.sh"] {
+    for path in runners + ["Tests/run.sh", "Scripts/check-swift.sh", "Scripts/check-tools.sh"] {
         guard FileManager.default.fileExists(atPath: root.appending(path: path).path) else {
             throw Violation(path, "Missing checks")
         }
@@ -407,13 +407,50 @@ func checkTypes(_ files: [String]) throws {
     if !observedBindings { throw Violation(current, "Missing Swift bindings") }
 }
 
-do {
-    if CommandLine.arguments[1] == "--types" {
-        try checkTypes(Array(CommandLine.arguments.dropFirst(2)))
-    } else {
-        try check(URL(filePath: CommandLine.arguments[1], directoryHint: .isDirectory))
+@main
+enum SwiftPolicy {
+    static func main() {
+        do {
+            let arguments = CommandLine.arguments
+            if arguments.count == 3, arguments[1] == "--performance-plan",
+               let mode = PerformanceScenario.Mode(rawValue: arguments[2]) {
+                for action in PerformanceScenario.required(for: mode) { print(action.rawValue) }
+            } else if arguments.count == 3, arguments[1] == "--verify-run" {
+                do {
+                    try verifyRun(URL(filePath: arguments[2], directoryHint: .isDirectory))
+                } catch {
+                    throw Violation("Tests", "Invalid completion evidence: \(error)")
+                }
+            } else if arguments.count > 2, arguments[1] == "--types" {
+                try checkTypes(Array(arguments.dropFirst(2)))
+            } else if arguments.count == 2 {
+                try check(URL(filePath: arguments[1], directoryHint: .isDirectory))
+            } else {
+                throw Violation("SwiftPolicy", "Invalid arguments")
+            }
+        } catch {
+            FileHandle.standardError.write(Data("\(error)\n".utf8))
+            exit(1)
+        }
     }
-} catch {
-    FileHandle.standardError.write(Data("\(error)\n".utf8))
-    exit(1)
+
+    private static func verifyRun(_ folder: URL) throws {
+        let runID = folder.lastPathComponent
+        for name in ["Architecture", "Lyrics", "Fixtures", "Playback", "SwiftPolicy"] {
+            let file = folder.appending(path: name)
+            guard try Data(contentsOf: file) == Data(runID.utf8) else {
+                throw Violation(name, "Missing or stale completion")
+            }
+        }
+        for mode: PerformanceScenario.Mode in [.suite, .home] {
+            let file = folder.appending(path: "\(mode.rawValue).json")
+            let results = try JSONDecoder().decode([ScenarioResult].self, from: Data(contentsOf: file))
+            let expected = PerformanceScenario.required(for: mode).map {
+                ScenarioResult(action: $0.rawValue, iteration: 1, runID: runID)
+            }
+            guard !results.isEmpty, results == expected else {
+                throw Violation(mode.rawValue, "Incomplete or stale performance report")
+            }
+        }
+    }
 }

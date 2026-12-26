@@ -31,3 +31,7 @@ expect_rejection "${root}/missing-high" High-rate.flac
 expect_rejection "${root}/missing-stereo" Stereo.wav
 expect_rejection "${root}/missing-directory" formats
 expect_rejection "${root}/wrong-rate" High-rate.flac
+if [[ -n "${MUZIKA_TEST_RUN:-}" ]]; then
+    set -C
+    printf '%s' "${MUZIKA_TEST_RUN##*/}" > "${MUZIKA_TEST_RUN}/Fixtures"
+fi

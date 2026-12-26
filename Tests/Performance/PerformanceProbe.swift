@@ -31,9 +31,24 @@ private final class PerformanceWindow: NSWindow {
     override var canBecomeMain: Bool { false }
 }
 
-private struct ScenarioResult: Encodable {
-    let action: String
-    let iteration: Int
+private extension PerformanceScenario {
+    init?(route: LibraryRoute) {
+        switch route {
+        case .home: self = .home
+        case .search: self = .search
+        case .recentlyAdded: self = .recentlyAdded
+        case .artists: self = .artists
+        case .albums: self = .albums
+        case .songs: self = .songs
+        case .genres: self = .genres
+        case .folders: self = .folders
+        case .history: self = .history
+        case .statistics: self = .statistics
+        case .rewind: self = .rewind
+        case .settings: self = .settings
+        case .artist, .album, .folder, .genre: return nil
+        }
+    }
 }
 
 @main
@@ -61,7 +76,8 @@ enum PerformanceProbe {
             guard completed == PerformanceScenario.required(for: mode) else {
                 throw HomeScrollCheck.Failure("Incomplete performance run")
             }
-            let results = completed.map { ScenarioResult(action: $0.rawValue, iteration: 1) }
+            let runID = ProcessInfo.processInfo.environment["MUZIKA_TEST_RUN"].map { URL(filePath: $0).lastPathComponent }
+            let results = completed.map { ScenarioResult(action: $0.rawValue, iteration: 1, runID: runID) }
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             let report = URL(filePath: CommandLine.arguments[2])

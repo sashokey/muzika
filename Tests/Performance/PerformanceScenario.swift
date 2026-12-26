@@ -68,24 +68,6 @@ enum PerformanceScenario: String, CaseIterable {
     case scrollDown = "home.shuffle_scroll_down"
     case scrollUp = "home.shuffle_scroll_up"
 
-    init?(route: LibraryRoute) {
-        switch route {
-        case .home: self = .home
-        case .search: self = .search
-        case .recentlyAdded: self = .recentlyAdded
-        case .artists: self = .artists
-        case .albums: self = .albums
-        case .songs: self = .songs
-        case .genres: self = .genres
-        case .folders: self = .folders
-        case .history: self = .history
-        case .statistics: self = .statistics
-        case .rewind: self = .rewind
-        case .settings: self = .settings
-        case .artist, .album, .folder, .genre: return nil
-        }
-    }
-
     enum Mode: String {
         case suite, home
     }
@@ -100,4 +82,10 @@ enum PerformanceScenario: String, CaseIterable {
     static func required(for mode: Mode) -> [Self] {
         allCases.filter { $0.mode == mode }
     }
+}
+
+struct ScenarioResult: Codable, Equatable {
+    let action: String
+    let iteration: Int
+    let runID: String?
 }

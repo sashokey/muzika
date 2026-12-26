@@ -1,3 +1,4 @@
+import json
 import os
 from pathlib import Path
 import shutil
@@ -85,6 +86,99 @@ class SwiftPolicyTests(unittest.TestCase):
                 runner = self.root / "Tests" / suite / "run.sh"
                 result = subprocess.run(["bash", runner, *args], capture_output=True, text=True, timeout=5)
                 self.assertEqual(result.returncode, 2, result.stderr)
+
+    def test_full_policy_rejects_selection(self) -> None:
+        for arguments in (["-k", "test_unittest_treats_warnings_as_errors"],
+                          ["SwiftPolicyTests.test_unittest_treats_warnings_as_errors"]):
+            with self.subTest(arguments=arguments), tempfile.TemporaryDirectory() as run:
+                result = subprocess.run([sys.executable, "-Werror", "-I", ROOT / "Tests/SwiftPolicy/check.py",
+                                         CHECK, *arguments], capture_output=True, text=True, timeout=15,
+                                        env={**os.environ, "MUZIKA_TEST_RUN": run})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Unexpected policy test arguments", result.stderr)
+                self.assertFalse((Path(run) / "SwiftPolicy").exists())
+
+    def test_run_evidence(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            run = Path(folder)
+            self.write_evidence(run)
+            self.verify_evidence(run, True)
+            home = run / "home.json"
+            original = home.read_text()
+            for report in ("[{}]", "[]", "{", (run / "suite.json").read_text(),
+                           original.replace("scroll_up", "scroll_down"),
+                           original.replace(run.name, "old-run"), original.replace('"iteration": 1', '"iteration": 2')):
+                with self.subTest(report=report[:50]):
+                    self.assertNotEqual(report, original)
+                    home.write_text(report)
+                    self.verify_evidence(run, False)
+            home.write_text(original)
+            for item in list(run.iterdir()):
+                if item.is_file():
+                    saved = item.read_bytes()
+                    item.unlink()
+                    self.verify_evidence(run, False)
+                    item.write_bytes(saved)
+
+    def verify_evidence(self, run: Path, accepted: bool) -> None:
+        result = subprocess.run([CHECK, "--verify-run", run], capture_output=True, text=True)
+        self.assertEqual(result.returncode == 0, accepted, result.stderr)
+        if not accepted:
+            self.assertIn("error:", result.stderr)
+
+    def write_evidence(self, run: Path) -> None:
+        for mode in ("home", "suite"):
+            names = subprocess.check_output([CHECK, "--performance-plan", mode], text=True).splitlines()
+            report = [{"action": name, "iteration": 1, "runID": run.name} for name in names]
+            self.assertTrue(report)
+            (run / f"{mode}.json").write_text(json.dumps(report))
+        for name in ("Architecture", "Lyrics", "Playback", "Fixtures", "SwiftPolicy"):
+            (run / name).write_text(run.name)
+
+    def test_complete_run_rejects_early_success(self) -> None:
+        runner = self.root / "Tests/run.sh"
+        self.assertTrue(runner.is_file(), "Missing complete local test runner")
+        scripts = {
+            "Scripts/check-swift.sh": '[[ "$1" == --test ]] || exit 3\n' + self.receipt("SwiftPolicy") +
+                                      f'\nln "{CHECK}" "$2/RunValidator"\n',
+            "Tests/Architecture/run.sh": self.receipt("Architecture"),
+            "Tests/Lyrics/run.sh": self.receipt("Lyrics"),
+            "Tests/Playback/run.sh": self.receipt("Fixtures") + "\n" + self.receipt("Playback"),
+            "Tests/Performance/run.sh": 'sed "s/EXAMPLE_RUN/${MUZIKA_TEST_RUN##*/}/g" "$2.json" > "$1"',
+        }
+        example = self.root / "EXAMPLE_RUN"
+        example.mkdir()
+        self.write_evidence(example)
+        for mode in ("home", "suite"):
+            shutil.copy(example / f"{mode}.json", self.root)
+        for path, body in scripts.items():
+            (self.root / path).write_text("set -euo pipefail\n" + body + "\n")
+
+        def run() -> subprocess.CompletedProcess[str]:
+            return subprocess.run(["bash", runner], cwd=self.root, capture_output=True, text=True, timeout=15)
+
+        complete = run()
+        self.assertEqual(complete.returncode, 0, complete.stderr)
+        self.assertIn("All checks passed", complete.stdout)
+        for path, body in scripts.items():
+            for mutation in ("exit 0", "echo 'All checks passed'", body + "\nexit 9"):
+                with self.subTest(path=path, mutation=mutation[:20]):
+                    (self.root / path).write_text("set -euo pipefail\n" + mutation + "\n")
+                    result = run()
+                    self.assertNotEqual(result.returncode, 0, result.stdout)
+                    (self.root / path).write_text("set -euo pipefail\n" + body + "\n")
+
+    @staticmethod
+    def receipt(name: str) -> str:
+        return 'printf %s "${MUZIKA_TEST_RUN##*/}" > "$MUZIKA_TEST_RUN/' + name + '"'
+
+    def test_early_tool_exit_is_not_a_completed_analysis(self) -> None:
+        self.replace("Scripts/check-tools.sh", "exec >&2", 'exec >&2\nif [[ -d "$1" ]]; then exit 0; fi')
+        (self.root / "Scripts/Incomplete.swift").write_text("let incomplete: Int = false\n")
+        result = subprocess.run(["bash", self.root / "Scripts/check-swift.sh", "Architecture"],
+                                capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Incomplete tool checks", result.stderr)
 
     def test_baseline_and_harmless_text(self) -> None:
         self.verify()
@@ -523,4 +617,17 @@ class SwiftPolicyTests(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main(warnings="error")
+    run_directory = os.environ.get("MUZIKA_TEST_RUN")
+    if run_directory and len(sys.argv) != 1:
+        sys.exit("Unexpected policy test arguments")
+    expected = unittest.TestLoader().loadTestsFromModule(sys.modules[__name__]).countTestCases()
+    program = unittest.main(warnings="error", exit=False)
+    outcome = program.result
+    if not outcome.wasSuccessful() or outcome.skipped or outcome.expectedFailures or outcome.testsRun == 0:
+        sys.exit(1)
+    if run_directory:
+        if outcome.testsRun != expected:
+            sys.exit("Incomplete policy test run")
+        directory = Path(run_directory)
+        with (directory / "SwiftPolicy").open("x", encoding="utf-8") as receipt:
+            receipt.write(directory.name)
